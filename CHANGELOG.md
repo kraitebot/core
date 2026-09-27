@@ -2,6 +2,21 @@
 
 All notable changes to this project will be documented in this file.
 
+## 1.108.0 - 2026-09-28
+
+### Execution accounting and order recovery
+
+- [ADDED] Store cumulative `filled_quantity` separately from an order's placed quantity. WebSocket and REST updates preserve the highest known fill, and replacements use only the unfilled remainder.
+- [HARDENED] Emergency closes and take-profit recalculation account for partial entries and exits, including cancelled orders. Both Binance and Bitget take-profit updates reconcile uncertain executions and refuse to resize from an unknown fill total.
+- [HARDENED] Binance uncertain order submissions are queried before retry, so a timeout cannot silently place a duplicate. Placement retries preserve their original client order identity.
+- [FIXED] Bybit order queries fall back to order history when the realtime result is empty; KuCoin order queries use the supported API method and remove URL identifiers from query options.
+
+### Position protection and exchange behavior
+
+- [CHANGED] Binance position opening places stop-loss protection before the limit ladder. Activation accepts early partial or full limit executions and schedules the corresponding WAP work.
+- [IMPROVED] Leverage selection chooses the highest feasible integer inside each notional bracket.
+- [FIXED] Binance algo-order mapping and listen-key failure accounting, exchange order status and price mapping, and intentional WebSocket reconnect cancellation.
+
 ## 1.107.0 - 2026-08-21
 
 ### TAAPI v2 indicator delivery

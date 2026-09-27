@@ -139,7 +139,23 @@ final class PlaceStopLossOrderJob extends BaseApiableJob
         $lastLimitOrder = $this->position->lastLimitOrder();
 
         if ($lastLimitOrder === null) {
-            return null;
+            if ($this->position->status !== 'opening'
+                || $this->position->account->apiSystem->canonical !== 'binance'
+                || $this->position->opening_price === null || $this->position->quantity === null) {
+                return null;
+            }
+
+            $symbol = $this->position->exchangeSymbol;
+            $ladder = Kraite::calculateLimitOrdersData(
+                $this->position->total_limit_orders,
+                $this->position->direction,
+                $this->position->opening_price,
+                $this->position->quantity,
+                $symbol,
+                $symbol->limit_quantity_multipliers,
+            );
+
+            return $ladder === [] ? null : $ladder[array_key_last($ladder)]['price'];
         }
 
         return (string) $lastLimitOrder->price;
@@ -214,7 +230,7 @@ final class PlaceStopLossOrderJob extends BaseApiableJob
         );
 
         // Create Order record
-        $this->stopLossOrder = Order::createForPosition([
+        $this->stopLossOrder ??= Order::createForPosition([
             'position_id' => $this->position->id,
             'type' => 'STOP-MARKET',
             'status' => 'NEW',
@@ -233,8 +249,8 @@ final class PlaceStopLossOrderJob extends BaseApiableJob
             'trading_pair' => $exchangeSymbol->parsed_trading_pair,
             'direction' => $direction,
             'side' => $side,
-            'price' => $stopLossData['price'],
-            'quantity' => $stopLossData['quantity'],
+            'price' => $this->stopLossOrder->price,
+            'quantity' => $this->stopLossOrder->quantity,
             'anchor_price' => $anchorPrice,
             'stop_percentage' => $stopPercent,
             'message' => 'Stop-loss order placed on exchange',

@@ -33,8 +33,8 @@ use StepDispatcher\Models\Step;
  * • Step 5: SetLeverageJob - Set leverage on exchange
  * • Step 6: VerifyOrderNotionalJob - Fetch mark price, validate notional
  * • Step 7: PlaceMarketOrderJob - Place market entry order
- * • Step 8: PlaceLimitOrdersJob - Place limit ladder orders (parallel)
- * • Step 9: PlaceStopLossOrderJob - Place stop-loss FIRST (protects position before TP can fire)
+ * • Step 8: PlaceStopLossOrderJob - Protect the entry before placing the ladder
+ * • Step 9: PlaceLimitOrdersJob - Place limit ladder orders (parallel)
  * • Step 10: PlaceProfitOrderJob - Place take-profit order
  * • Step 11: ActivatePositionJob - Validate orders, set status='active'
  */
@@ -112,16 +112,7 @@ final class DispatchPositionJob extends BaseDispatchPositionJob
                 workflowId: null
             );
 
-            // Step 8: Place limit ladder orders (parallel)
-            $placeLimitOrdersLifecycleClass = $resolver->resolve(PlaceLimitOrdersLifecycle::class);
-            $placeLimitOrdersLifecycle = new $placeLimitOrdersLifecycleClass($this->position);
-            $nextIndex = $placeLimitOrdersLifecycle->dispatch(
-                blockUuid: $blockUuid,
-                startIndex: $nextIndex,
-                workflowId: null
-            );
-
-            // Step 9: Place stop-loss order FIRST.
+            // Step 8: Protect the entry before placing the ladder.
             //
             // Placing SL before TP turns a TOCTOU race into an invariant:
             // SL is a conditional algo that does not fire at placement
@@ -138,6 +129,15 @@ final class DispatchPositionJob extends BaseDispatchPositionJob
             $placeStopLossOrderLifecycleClass = $resolver->resolve(PlaceStopLossOrderLifecycle::class);
             $placeStopLossOrderLifecycle = new $placeStopLossOrderLifecycleClass($this->position);
             $nextIndex = $placeStopLossOrderLifecycle->dispatch(
+                blockUuid: $blockUuid,
+                startIndex: $nextIndex,
+                workflowId: null
+            );
+
+            // Step 9: Place limit ladder orders (parallel)
+            $placeLimitOrdersLifecycleClass = $resolver->resolve(PlaceLimitOrdersLifecycle::class);
+            $placeLimitOrdersLifecycle = new $placeLimitOrdersLifecycleClass($this->position);
+            $nextIndex = $placeLimitOrdersLifecycle->dispatch(
                 blockUuid: $blockUuid,
                 startIndex: $nextIndex,
                 workflowId: null

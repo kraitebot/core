@@ -108,6 +108,7 @@ trait MapsOrderQuery
     {
         $type = $order['type'] ?? '';
         $price = (string) ($order['price'] ?? '0');
+        $averagePrice = (string) ($order['avgDealPrice'] ?? '0');
         $stopPrice = $order['stopPrice'] ?? '0';
         $stop = $order['stop'] ?? '';
 
@@ -118,7 +119,7 @@ trait MapsOrderQuery
 
         return match ($type) {
             'limit' => $price,
-            'market' => '0',
+            'market' => Math::gt($averagePrice, '0') ? $averagePrice : '0',
             default => Math::gt($price, 0) ? $price : '0',
         };
     }
@@ -136,6 +137,10 @@ trait MapsOrderQuery
         // Check if fully filled
         if (Math::gte($filledSize, $size) && Math::gt($size, 0)) {
             return 'FILLED';
+        }
+
+        if (($order['cancelExist'] ?? false) || (! $isActive && mb_strtolower($status) === 'done')) {
+            return 'CANCELLED';
         }
 
         // Check if partially filled

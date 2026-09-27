@@ -63,8 +63,14 @@ trait MapsPlaceOrder
         }
 
         // Set reduceOnly if closing position
-        if ($order->reduce_only ?? false) {
+        if (($order->reduce_only ?? false) || in_array($order->type, [
+            'PROFIT-LIMIT', 'PROFIT-MARKET', 'STOP-MARKET', 'MARKET-CANCEL', 'TAKE-PROFIT',
+        ], true)) {
             $properties->set('options.reduceOnly', true);
+        }
+
+        if ($order->position->account->isHedgeMode()) {
+            $properties->set('options.positionSide', $order->position->direction);
         }
 
         return $properties;

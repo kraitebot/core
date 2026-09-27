@@ -115,12 +115,12 @@ final class RefreshBinanceListenKeysCommand extends BaseCommand
 
                 Log::channel('user-data')->warning('[USER-DATA] listen-key keepalive failed', [
                     'account_id' => $row->account_id,
-                    'failure_count' => $row->failure_count + 1,
+                    'failure_count' => $row->failure_count,
                     'error' => $exception->getMessage(),
                 ]);
 
-                if (($row->failure_count + 1) === self::FAILURE_ALERT_THRESHOLD) {
-                    $this->raiseAlert($account, $exception, $row->failure_count + 1);
+                if ($row->failure_count === self::FAILURE_ALERT_THRESHOLD) {
+                    $this->raiseAlert($account, $exception, $row->failure_count);
                 }
             }
         }

@@ -322,7 +322,6 @@ trait HasOrderCalculations
 
         $warnings = [];
         $usedMultipliers = [];
-        $rawPrices = [];
         $fmtPrices = [];
         $rungs = [];
 
@@ -365,7 +364,6 @@ trait HasOrderCalculations
                 ];
             }
 
-            $rawPrices[] = $raw;
             $fmtPrices[] = api_format_price($raw, $exchangeSymbol);
         }
 
@@ -394,8 +392,8 @@ trait HasOrderCalculations
                 continue;
             }
 
-            // Use RAW price × formatted quantity to avoid compounding rounding
-            $amountRaw = Math::mul($rawPrices[$i], $qtyFmt, $scale);
+            // Validate the exact price and quantity submitted to the exchange.
+            $amountRaw = Math::mul($fmtPrices[$i], $qtyFmt, $scale);
 
             // Reject the entire ladder if any rung would violate Binance/exchange min_notional.
             // Root cause is almost always a corrupt `limit_quantity_multipliers` JSON on the
@@ -412,7 +410,7 @@ trait HasOrderCalculations
                     $exchangeSymbol->parsed_trading_pair ?? (string) $exchangeSymbol->token,
                     $amountRaw,
                     $qtyFmt,
-                    $rawPrices[$i],
+                    $fmtPrices[$i],
                     $minNotional,
                     implode(', ', $usedMultipliers)
                 ));

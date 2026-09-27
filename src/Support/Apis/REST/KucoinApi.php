@@ -252,9 +252,14 @@ final class KucoinApi
         );
 
         // Remove orderId from options since it's in the URL
-        $properties->forget('options.orderId');
+        $properties->delete('options.orderId');
 
         return $this->client->signRequest($apiRequest);
+    }
+
+    public function orderQuery(?ApiProperties $properties = null)
+    {
+        return $this->getOrder($properties);
     }
 
     /**
@@ -274,7 +279,7 @@ final class KucoinApi
         );
 
         // Remove orderId from options since it's in the URL
-        $properties->forget('options.orderId');
+        $properties->delete('options.orderId');
 
         return $this->client->signRequest($apiRequest);
     }
@@ -423,7 +428,7 @@ final class KucoinApi
         );
 
         // Remove orderId from options since it's in the URL
-        $properties->forget('options.orderId');
+        $properties->delete('options.orderId');
 
         return $this->client->signRequest($apiRequest);
     }
@@ -445,7 +450,7 @@ final class KucoinApi
         );
 
         // Remove orderId from options since it's in the URL
-        $properties->forget('options.orderId');
+        $properties->delete('options.orderId');
 
         return $this->client->signRequest($apiRequest);
     }

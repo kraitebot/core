@@ -59,12 +59,16 @@ trait MapsPlaceOrder
         }
 
         // Set reduceOnly if closing position
-        if ($order->reduce_only ?? false) {
+        if (($order->reduce_only ?? false) || in_array($order->type, [
+            'PROFIT-LIMIT', 'PROFIT-MARKET', 'STOP-MARKET', 'MARKET-CANCEL', 'TAKE-PROFIT',
+        ], true)) {
             $properties->set('options.reduceOnly', true);
         }
 
         // Position index for hedge mode (0 = one-way, 1 = buy side, 2 = sell side)
-        $properties->set('options.positionIdx', 0);
+        $properties->set('options.positionIdx', $order->position->account->isHedgeMode()
+            ? ($order->position->direction === 'LONG' ? 1 : 2)
+            : 0);
 
         return $properties;
     }

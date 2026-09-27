@@ -279,7 +279,7 @@ abstract class BaseWebsocketClient
      */
     protected function shouldSelfExitForNoData(float $now): bool
     {
-        if ($this->noDataSelfExitSeconds === null) {
+        if (! $this->shouldReconnect || $this->noDataSelfExitSeconds === null) {
             return false;
         }
 
@@ -529,10 +529,14 @@ abstract class BaseWebsocketClient
             // Without this guard, the timer would re-open a connection
             // to the stale URL even though shouldReconnect was flipped
             // to false in the meantime.
-            if (FreezeMode::isActive() || ! $this->shouldReconnect) {
+            if (FreezeMode::isActive()) {
                 $this->shouldReconnect = false;
                 $this->loop->stop();
 
+                return;
+            }
+
+            if (! $this->shouldReconnect) {
                 Log::channel('jobs')->info(
                     '[WEBSOCKET] Deferred reconnect cancelled — intentional close ran while timer was pending',
                     ['url' => $url]

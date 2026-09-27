@@ -89,6 +89,7 @@ final class CalculateWapAndModifyProfitOrderJob extends BaseCalculateWapAndModif
         // breakEvenPrice is just as vulnerable to the "exchange hasn't yet
         // absorbed our triggering LIMIT fill" race as Binance's. Without
         // this, the TP would be computed against a stale breakeven.
+        $this->reconcileIncompleteExecutions();
         $expectedQty = $this->expectedPositionQty();
 
         if (Math::lt($this->positionQty, $expectedQty, $scale)) {

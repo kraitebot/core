@@ -15,7 +15,9 @@ use Kraite\Core\Concerns\Order\HasScopes;
 use Kraite\Core\Concerns\Order\HasStatuses;
 use Kraite\Core\Concerns\Order\HasTradingActions;
 use Kraite\Core\Concerns\Order\InteractsWithApis;
+use Kraite\Core\Support\Math;
 use StepDispatcher\Models\Step;
+use UnexpectedValueException;
 
 /**
  * @property int $id
@@ -56,12 +58,31 @@ final class Order extends BaseModel
 
         'price' => 'string',
         'quantity' => 'string',
+        'filled_quantity' => 'string',
         'reference_price' => 'string',
         'reference_quantity' => 'string',
         'original_price' => 'string',
         'original_quantity' => 'string',
         'is_algo' => 'boolean',
     ];
+
+    /** Persist changes against current locked state so stale workers cannot regress execution. */
+    public function save(array $options = []): bool
+    {
+        if (! $this->exists) {
+            return parent::save($options);
+        }
+
+        return DB::transaction(function () use ($options): bool {
+            Position::query()->whereKey($this->position_id)->lockForUpdate()->first();
+            $current = self::query()->whereKey($this->getKey())->lockForUpdate()->firstOrFail();
+            $changes = $this->getDirty();
+            $this->setRawAttributes($current->getAttributes(), true);
+            $this->forceFill($changes);
+
+            return parent::save($options);
+        });
+    }
 
     /**
      * Atomically claim an order slot and persist the order.
@@ -95,6 +116,43 @@ final class Order extends BaseModel
     public function steps()
     {
         return $this->morphMany(Step::class, 'relatable');
+    }
+
+    /**
+     * Record cumulative execution independently of placement intent. The
+     * conditional write protects against stale REST responses and workers.
+     * State/price saves still own observer dispatch and updated_at.
+     */
+    public function recordFilledQuantity(mixed $quantity): void
+    {
+        if (! is_numeric($quantity) || Math::lt((string) $quantity, '0')) {
+            return;
+        }
+
+        $quantity = Math::add((string) $quantity, '0', 8);
+        self::query()->whereKey($this->id)
+            ->where(fn ($query) => $query->whereNull('filled_quantity')->orWhere('filled_quantity', '<', $quantity))
+            ->toBase()->update(['filled_quantity' => $quantity]);
+
+        $this->filled_quantity = self::query()->whereKey($this->id)->value('filled_quantity');
+        $this->syncOriginalAttribute('filled_quantity');
+    }
+
+    /** Refresh execution truth before sizing a replacement or closing order. */
+    public function refreshFilledQuantity(): void
+    {
+        if ($this->exchange_order_id === null || $this->is_algo) {
+            return;
+        }
+
+        $response = $this->apiQuery();
+        $quantity = $response->result['executed_quantity'] ?? null;
+
+        if (! is_numeric($quantity) || Math::lt((string) $quantity, '0')) {
+            throw new UnexpectedValueException("Executed quantity unavailable for order #{$this->id}.");
+        }
+
+        $this->recordFilledQuantity($quantity);
     }
 
     public function apiRequestLogs()

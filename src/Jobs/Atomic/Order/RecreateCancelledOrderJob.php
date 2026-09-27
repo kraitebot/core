@@ -135,6 +135,10 @@ final class RecreateCancelledOrderJob extends BaseApiableJob
 
         $direction = $this->position->direction;
 
+        if ($this->newOrder === null && ! $this->isCloseAllAlgoOrder()) {
+            $this->cancelledOrder->refreshFilledQuantity();
+        }
+
         // Side is same as original order
         $side = $this->cancelledOrder->side;
 
@@ -143,6 +147,10 @@ final class RecreateCancelledOrderJob extends BaseApiableJob
 
         // Calculate remaining quantity
         $quantity = $this->calculateRemainingQuantity();
+
+        if ($this->newOrder === null && ! $this->isCloseAllAlgoOrder() && Math::lte($quantity, '0')) {
+            return ['position_id' => $this->position->id, 'cancelled_order_id' => $this->cancelledOrder->id, 'message' => 'No unfilled quantity remains'];
+        }
 
         // Reuse any Order row a prior attempt left behind without an
         // exchange_order_id (the apiPlace never reached the exchange) so
@@ -220,7 +228,8 @@ final class RecreateCancelledOrderJob extends BaseApiableJob
     public function doubleCheck(): bool
     {
         if ($this->newOrder === null) {
-            return false;
+            return ! $this->isCloseAllAlgoOrder()
+                && Math::lte($this->calculateRemainingQuantity(), '0');
         }
 
         $this->newOrder->apiSync();

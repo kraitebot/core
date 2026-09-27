@@ -52,9 +52,8 @@ final class PlaceLimitOrderJob extends BaseApiableJob
      * first attempt (no exchange_order_id yet) OR on a retry after the
      * place succeeded but a later hook failed or the worker died
      * (exchange_order_id is already set). Both paths are valid starts —
-     * the only genuine refusal is a terminal status (FILLED, CANCELLED,
-     * EXPIRED, PARTIALLY_FILLED) where the step should never have been
-     * picked up again.
+     * a confirmed FILLED order also resumes without resubmission.
+     * Cancelled, expired, and rejected orders cannot resume placement.
      *
      * LAB #107 (2026-04-23 14:07) burned on the naive version of this
      * method: rung 3 placed, a retry triggered, startOrFail saw the
@@ -63,7 +62,8 @@ final class PlaceLimitOrderJob extends BaseApiableJob
      */
     public function startOrFail(): bool
     {
-        return in_array($this->limitOrder->status, ['NEW', 'PARTIALLY_FILLED'], true);
+        return in_array($this->limitOrder->status, ['NEW', 'PARTIALLY_FILLED'], true)
+            || ($this->limitOrder->status === 'FILLED' && $this->limitOrder->exchange_order_id !== null);
     }
 
     public function computeApiable()

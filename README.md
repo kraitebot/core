@@ -10,6 +10,10 @@
 
 ---
 
+## Changes in v1.108.0
+
+Order execution totals now track partial fills separately from placed quantities. Replacement, emergency close, and take-profit sizing reconcile exchange fills before submitting a new quantity; take-profit updates stop when a legacy partial fill cannot be verified. Binance retries reconcile uncertain placements instead of submitting duplicates, and its opening workflow places stop-loss protection before the limit ladder. Bybit can read older orders from order history when realtime data has expired, while KuCoin order queries use the working API path.
+
 ## About
 
 Kraite Core is the foundational package powering the Kraite trading system. It provides:
@@ -26,7 +30,7 @@ Kraite Core is the foundational package powering the Kraite trading system. It p
 ## Requirements
 
 - PHP 8.4+
-- Laravel 12
+- Laravel 12 or 13
 - MySQL 8+
 - Redis
 

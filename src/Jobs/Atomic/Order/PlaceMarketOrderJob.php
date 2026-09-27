@@ -61,14 +61,15 @@ final class PlaceMarketOrderJob extends BaseApiableJob
      */
     public function startOrStop(): bool
     {
-        if ($this->position->account->fresh()?->isReadyToTrade() === true) {
+        $existing = $this->position->orders()->where('type', 'MARKET')->latest('id')->first();
+        if ($existing !== null && ($existing->exchange_order_id !== null || $existing->opened_at !== null)) {
             return true;
         }
 
-        return $this->position->orders()
-            ->where('type', 'MARKET')
-            ->whereNotNull('exchange_order_id')
-            ->exists();
+        $account = $this->position->account->fresh();
+
+        return $account !== null && $account->isReadyToTrade()
+            && Kraite::withAccount($account)->canOpenPositions();
     }
 
     /**

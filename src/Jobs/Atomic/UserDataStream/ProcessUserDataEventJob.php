@@ -319,6 +319,8 @@ final class ProcessUserDataEventJob extends BaseQueueableJob
             return false;
         }
 
+        $order->recordFilledQuantity($event->filledQuantity);
+
         // Monotonicity guard. Burst fills deliver frames out of order —
         // the TOSHIUSDT incident (2026-07-26) had NEW / PARTIALLY_FILLED
         // frames applied AFTER the FILLED frame within the same second,
@@ -354,8 +356,8 @@ final class ProcessUserDataEventJob extends BaseQueueableJob
         // OrderObserver-side capture of `reference_quantity` to be
         // wrong, which in turn made `ActivatePositionJob` throw on
         // a fake quantity drift and tipped the lifecycle into the
-        // cancel-cascade. Cumulative fill progress lives only in
-        // `api_data_stream` rows; the local Order's `quantity`
+        // cancel-cascade. Cumulative fill progress has its own
+        // `filled_quantity` field; the local Order's `quantity`
         // stays frozen at placement until the order is cancelled
         // / replaced upstream.
         $updates = array_filter([

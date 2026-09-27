@@ -8,6 +8,7 @@ use GuzzleHttp\Psr7\Response;
 use Illuminate\Support\Str;
 use Kraite\Core\Models\Order;
 use Kraite\Core\Support\ValueObjects\ApiProperties;
+use UnexpectedValueException;
 
 /**
  * Maps Binance Algo Order placement (STOP_MARKET, TAKE_PROFIT_MARKET, etc.).
@@ -130,37 +131,25 @@ trait MapsPlaceAlgoOrder
     {
         $properties = new ApiProperties;
         $properties->set('relatable', $order);
-        $properties->set('options.symbol', (string) $order->position->exchangeSymbol->parsed_trading_pair);
-        $properties->set('options.algoId', (string) $order->exchange_order_id);
+        if ($order->exchange_order_id === null) {
+            $properties->set('options.clientAlgoId', $order->client_order_id);
+        } else {
+            $properties->set('options.algoId', (string) $order->exchange_order_id);
+        }
 
         return $properties;
     }
 
     /**
      * Resolve Binance algo order query response.
-     * The openAlgoOrders endpoint returns an array of orders.
+     * The individual algoOrder endpoint includes orders that already triggered.
      */
     public function resolveAlgoOrderQueryResponse(Response $response): array
     {
-        $orders = json_decode((string) $response->getBody(), associative: true);
+        $result = json_decode((string) $response->getBody(), associative: true);
 
-        // openAlgoOrders returns an array — take the first (filtered by algoId)
-        $result = $orders[0] ?? [];
-
-        if (empty($result)) {
-            return [
-                'order_id' => '',
-                'symbol' => '',
-                'status' => 'CANCELLED',
-                'price' => '0',
-                '_price' => '0',
-                'quantity' => '0',
-                'type' => 'STOP_MARKET',
-                '_orderType' => 'STOP_MARKET',
-                'side' => '',
-                '_isAlgo' => true,
-                '_raw' => $orders,
-            ];
+        if (! is_array($result) || ! isset($result['algoId'], $result['algoStatus'])) {
+            throw new UnexpectedValueException('Binance algo query did not return an order status.');
         }
 
         $status = $this->mapAlgoStatus($result['algoStatus'] ?? 'NEW');
@@ -226,9 +215,9 @@ trait MapsPlaceAlgoOrder
         // analytics queries reason about SL-fire as a first-class event.
         return match ($algoStatus) {
             'NEW' => 'NEW',
-            'EXECUTING' => 'NEW',
+            'EXECUTING', 'TRIGGERING' => 'NEW',
             'PARTIALLY_TRIGGERED' => 'PARTIALLY_FILLED',
-            'TRIGGERED' => 'TRIGGERED',
+            'TRIGGERED', 'FINISHED' => 'TRIGGERED',
             'CANCELLED', 'CANCELED' => 'CANCELLED',
             'EXPIRED' => 'CANCELLED',
             'FAILED' => 'REJECTED',

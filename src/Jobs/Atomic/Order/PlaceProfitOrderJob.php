@@ -154,7 +154,7 @@ final class PlaceProfitOrderJob extends BaseApiableJob
         );
 
         // Create Order record
-        $this->profitOrder = Order::createForPosition([
+        $this->profitOrder ??= Order::createForPosition([
             'position_id' => $this->position->id,
             'type' => 'PROFIT-LIMIT',
             'status' => 'NEW',
@@ -173,8 +173,8 @@ final class PlaceProfitOrderJob extends BaseApiableJob
             'trading_pair' => $exchangeSymbol->parsed_trading_pair,
             'direction' => $direction,
             'side' => $side,
-            'price' => $profitData['price'],
-            'quantity' => $profitData['quantity'],
+            'price' => $this->profitOrder->price,
+            'quantity' => $this->profitOrder->quantity,
             'reference_price' => $this->position->opening_price,
             'profit_percentage' => $this->position->profit_percentage,
             'message' => 'Profit order placed on exchange',

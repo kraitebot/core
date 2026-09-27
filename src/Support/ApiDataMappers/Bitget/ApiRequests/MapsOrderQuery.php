@@ -87,6 +87,7 @@ trait MapsOrderQuery
             'price' => $price,
             '_price' => $this->computeOrderQueryPrice($result),
             'quantity' => $quantity,
+            'executed_quantity' => (string) $filledQty,
             'type' => $result['orderType'] ?? '',
             '_orderType' => $this->canonicalOrderType($result),
             'side' => $result['side'] ?? '',

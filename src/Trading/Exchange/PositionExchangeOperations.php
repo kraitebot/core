@@ -96,12 +96,10 @@ final class PositionExchangeOperations
     /**
      * Build the local-truth attributes for a MARKET-CANCEL close order.
      *
-     * Returns null when no FILLED MARKET / LIMIT orders exist on the
-     * position — there's nothing to close.
+     * Returns null when no known MARKET / LIMIT executions exist.
      *
-     * Quantity is the SUM of every FILLED MARKET + LIMIT row, not just
-     * the MARKET entry, so a LIMIT rung that filled mid-cancel-cascade
-     * (rare but real on a fast price drop) is still flattened.
+     * Include partial executions even after their remainder is cancelled.
+     * Fully filled legacy rows retain their existing quantity fallback.
      *
      * `position_side` is always set from `direction`. The Binance/Bybit/
      * Kucoin place-order mappers branch on `account->isHedgeMode()` and
@@ -112,10 +110,14 @@ final class PositionExchangeOperations
      */
     public function buildCloseOrderAttributes(): ?array
     {
-        $filledQuantity = (string) $this->position->orders()
+        $filledQuantity = $this->position->orders()
             ->whereIn('type', ['MARKET', 'LIMIT'])
-            ->where('status', 'FILLED')
-            ->sum('quantity');
+            ->get(['id', 'status', 'quantity', 'filled_quantity'])
+            ->reduce(static fn (string $total, Order $order): string => Math::add(
+                $total,
+                $order->filled_quantity ?? ($order->status === 'FILLED' ? ($order->quantity ?? '0') : '0'),
+                8,
+            ), '0.00000000');
 
         if (! Math::gt($filledQuantity, '0')) {
             return null;
@@ -159,16 +161,26 @@ final class PositionExchangeOperations
             return $this->apiCloseBitget();
         }
 
+        foreach ($this->position->orders()
+            ->whereIn('type', ['MARKET', 'LIMIT'])
+            ->where('status', '!=', 'FILLED')
+            ->whereNotNull('exchange_order_id')->get() as $entryOrder) {
+            $entryOrder->refreshFilledQuantity();
+        }
+
         $attributes = $this->buildCloseOrderAttributes();
 
         if ($attributes === null) {
             return new ApiResponse;
         }
 
-        $order = Order::createForPosition($attributes);
+        $order = $this->position->orders()
+            ->where('type', 'MARKET-CANCEL')
+            ->whereNotIn('status', ['CANCELLED', 'EXPIRED', 'REJECTED'])
+            ->latest('id')->first() ?? Order::createForPosition($attributes);
 
         try {
-            $apiResponse = $order->apiPlace();
+            $apiResponse = $order->exchange_order_id === null ? $order->apiPlace() : new ApiResponse;
         } catch (Throwable $e) {
             // Speculative Order::create above already wrote a NEW row to
             // the local DB. apiPlace throws when the exchange rejects
@@ -178,7 +190,9 @@ final class PositionExchangeOperations
             // MARKET-CANCEL with no exchange_order_id, an orphan that
             // never syncs and clutters the orders table on every
             // TP-fill close path.
-            $order->delete();
+            if ($order->opened_at === null) {
+                $order->delete();
+            }
 
             throw $e;
         }

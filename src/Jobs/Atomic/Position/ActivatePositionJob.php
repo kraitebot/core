@@ -5,10 +5,14 @@ declare(strict_types=1);
 namespace Kraite\Core\Jobs\Atomic\Position;
 
 use Exception;
+use Illuminate\Support\Facades\DB;
 use Kraite\Core\Abstracts\BaseQueueableJob;
+use Kraite\Core\Jobs\Lifecycles\Position\ApplyWapJob;
 use Kraite\Core\Models\Order;
 use Kraite\Core\Models\Position;
 use Kraite\Core\Support\Math;
+use StepDispatcher\Models\Step;
+use StepDispatcher\Support\Steps;
 use Throwable;
 
 /**
@@ -94,16 +98,40 @@ final class ActivatePositionJob extends BaseQueueableJob
 
     public function complete(): void
     {
-        $this->position->max_pain = $this->position->maxPain();
-        $this->position->updateToActive();
+        DB::transaction(function (): void {
+            $this->position = Position::query()->whereKey($this->position->id)->lockForUpdate()->firstOrFail();
+            if ($this->position->status !== 'opening') {
+                return;
+            }
 
-        $this->position->appLog(
-            event: 'position_activated',
-            message: 'Position activated — all orders confirmed',
-            metadata: [
-                'max_pain' => $this->position->max_pain,
-            ],
-        );
+            $this->position->max_pain = $this->position->maxPain();
+            $this->position->updateToActive();
+
+            $hasExecutions = $this->position->orders()->where('type', 'LIMIT')
+                ->where(fn ($query) => $query->where('status', 'FILLED')->orWhere('filled_quantity', '>', 0))->exists();
+            if ($hasExecutions) {
+                Steps::usingPrefix('trading', function (): void {
+                    $class = ApplyWapJob::class;
+                    if (! Step::hasLiveWorkflow($this->position, $class)) {
+                        Step::create([
+                            'class' => $class,
+                            'queue' => 'priority',
+                            'relatable_type' => $this->position->getMorphClass(),
+                            'relatable_id' => $this->position->id,
+                            'arguments' => ['positionId' => $this->position->id],
+                        ]);
+                    }
+                });
+            }
+
+            $this->position->appLog(
+                event: 'position_activated',
+                message: 'Position activated — all orders confirmed',
+                metadata: [
+                    'max_pain' => $this->position->max_pain,
+                ],
+            );
+        });
     }
 
     /**
@@ -188,7 +216,7 @@ final class ActivatePositionJob extends BaseQueueableJob
     /**
      * Validate LIMIT orders.
      *
-     * Expected: exactly N with status=NEW, reference_status=NEW
+     * Expected: exactly N placed orders; executions may arrive before activation.
      */
     private function validateLimitOrders($orders, int $expectedCount): void
     {
@@ -199,19 +227,21 @@ final class ActivatePositionJob extends BaseQueueableJob
         }
 
         foreach ($orders as $order) {
-            if ($order->status !== 'NEW') {
+            if (! in_array($order->status, ['NEW', 'PARTIALLY_FILLED', 'FILLED'], true)) {
                 throw new Exception(
-                    "LIMIT order #{$order->id} status is '{$order->status}', expected 'NEW'"
+                    "LIMIT order #{$order->id} status is '{$order->status}', expected NEW, PARTIALLY_FILLED, or FILLED"
                 );
             }
 
-            if ($order->reference_status !== 'NEW') {
+            if ($order->status === 'NEW' && $order->reference_status !== 'NEW') {
                 throw new Exception(
                     "LIMIT order #{$order->id} reference_status is '{$order->reference_status}', expected 'NEW'"
                 );
             }
 
-            $this->validateReferenceFields($order, 'LIMIT');
+            if (in_array($order->status, ['NEW', 'PARTIALLY_FILLED'], true)) {
+                $this->validateReferenceFields($order, 'LIMIT');
+            }
         }
     }
 

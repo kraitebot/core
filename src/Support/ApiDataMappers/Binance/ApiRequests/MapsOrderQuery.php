@@ -17,7 +17,11 @@ trait MapsOrderQuery
         $properties = new ApiProperties;
         $properties->set('relatable', $order);
         $properties->set('options.symbol', (string) $order->position->exchangeSymbol->parsed_trading_pair);
-        $properties->set('options.orderId', (string) $order->exchange_order_id);
+        if ($order->exchange_order_id !== null) {
+            $properties->set('options.orderId', (string) $order->exchange_order_id);
+        } else {
+            $properties->set('options.origClientOrderId', (string) $order->client_order_id);
+        }
 
         return $properties;
     }
@@ -66,6 +70,7 @@ trait MapsOrderQuery
             'price' => $price,
             '_price' => $this->computeOrderQueryPrice($result),
             'quantity' => $quantity,
+            'executed_quantity' => isset($result['executedQty']) ? (string) $result['executedQty'] : null,
             'type' => $result['type'],
             '_orderType' => $this->canonicalOrderType($result),
             'side' => $result['side'],

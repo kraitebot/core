@@ -140,9 +140,9 @@ final class DetermineLeverageJob extends BaseQueueableJob
      *
      * Algorithm:
      * 1. Sort brackets by notionalCap descending (lowest leverage / highest cap first)
-     * 2. Iterate through brackets, trying each bracket's max leverage (capped by account)
-     * 3. If notional (margin × leverage) fits under cap, update best leverage
-     * 4. Stop when we reach account's max leverage or when a bracket fails
+     * 2. Cap each candidate by the account, bracket leverage, and floor(cap / margin).
+     * 3. Retain the highest feasible integer leverage across brackets.
+     * 4. Stop when we reach the account's maximum leverage.
      *
      * @param  string  $margin  Position margin
      * @param  array  $brackets  Leverage brackets from exchange symbol
@@ -179,8 +179,12 @@ final class DetermineLeverageJob extends BaseQueueableJob
             $notional = Math::mul($margin, (string) $leverage);
             $cap = $bracket['notionalCap'];
 
-            // Check if notional fits under this bracket's cap
-            if ($cap === null || Math::lte($notional, (string) $cap)) {
+            if ($cap !== null && Math::gt($notional, (string) $cap)) {
+                $leverage = (int) Math::div((string) $cap, $margin, 0);
+                $notional = Math::mul($margin, (string) $leverage);
+            }
+
+            if ($leverage >= $bestLeverage) {
                 $bestLeverage = $leverage;
                 $bestNotional = $notional;
                 $bestBracket = (int) $bracket['bracket'];
@@ -193,10 +197,6 @@ final class DetermineLeverageJob extends BaseQueueableJob
                 }
 
                 $reason = 'bracket_constrained';
-            } else {
-                // Failed to fit in this bracket - stop here
-                // (higher leverage brackets will have smaller caps, so they'll also fail)
-                break;
             }
         }
 

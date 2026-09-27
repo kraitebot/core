@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Kraite\Core\Support\ApiClients\REST;
 
 use Binance\Util\Url;
+use GuzzleHttp\Exception\RequestException;
 use Kraite\Core\Abstracts\BaseApiClient;
 use Kraite\Core\Abstracts\BaseExceptionHandler;
 use Kraite\Core\Models\ApiSystem;
@@ -68,6 +69,17 @@ final class BinanceApiClient extends BaseApiClient
         }
 
         return $this->processRequest($apiRequest);
+    }
+
+    protected function shouldRetryRequest(RequestException $exception): bool
+    {
+        $request = $exception->getRequest();
+        if ($request->getMethod() === 'POST'
+            && in_array($request->getUri()->getPath(), ['/fapi/v1/order', '/fapi/v1/algoOrder'], true)) {
+            return false;
+        }
+
+        return parent::shouldRetryRequest($exception);
     }
 
     public function getHeaders(): array

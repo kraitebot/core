@@ -222,7 +222,23 @@ final class BybitApi
             $properties
         );
 
-        return $this->client->signRequest($apiRequest);
+        $response = $this->client->signRequest($apiRequest);
+        $data = json_decode((string) $response->getBody(), associative: true);
+
+        if (($data['result']['list'] ?? null) !== [] || ! $properties->get('options.orderId')) {
+            return $response;
+        }
+
+        return $this->client->signRequest(ApiRequest::make(
+            'GET',
+            '/v5/order/history',
+            $properties
+        ));
+    }
+
+    public function orderQuery(?ApiProperties $properties = null)
+    {
+        return $this->getOrder($properties);
     }
 
     /**

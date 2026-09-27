@@ -98,11 +98,11 @@ final class BinanceApi
     public function queryAlgoOrder(ApiProperties $properties): mixed
     {
         $this->validate($properties, [
-            'options.symbol' => 'required|string',
-            'options.algoId' => 'required|string',
+            'options.algoId' => 'required_without:options.clientAlgoId|string',
+            'options.clientAlgoId' => 'required_without:options.algoId|string',
         ]);
 
-        $apiRequest = ApiRequest::make('GET', '/fapi/v1/openAlgoOrders', $properties);
+        $apiRequest = ApiRequest::make('GET', '/fapi/v1/algoOrder', $properties);
 
         return $this->client->signRequest($apiRequest);
     }
@@ -264,7 +264,8 @@ final class BinanceApi
     {
         $this->validate($properties, [
             'options.symbol' => 'required|string',
-            'options.orderId' => 'required|string',
+            'options.orderId' => 'required_without:options.origClientOrderId|string',
+            'options.origClientOrderId' => 'required_without:options.orderId|string',
         ]);
 
         $apiRequest = ApiRequest::make('GET', '/fapi/v1/order', $properties);

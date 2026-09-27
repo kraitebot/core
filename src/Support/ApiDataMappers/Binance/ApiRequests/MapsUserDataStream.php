@@ -35,7 +35,7 @@ use Kraite\Core\Support\ValueObjects\UserDataStreamEvent;
  *       o.aid   algoId       (the algo order ID, parallel to o.i)
  *       o.caid  clientAlgoId (parallel to o.c)
  *       o.tp    trigger price (the stop price; o.p is "0" for stop-markets)
- *       o.X     status — NEW / FILLED / CANCELED / EXPIRED
+ *       o.X     status — NEW / TRIGGERING / TRIGGERED / FINISHED / CANCELED / REJECTED / EXPIRED
  *       o.cp    closePosition flag (typically true for SL / TP)
  *       o.at    algo type marker — "CONDITIONAL"
  *       o.q     "0" — algo orders close the whole position, no fixed qty
@@ -203,8 +203,8 @@ trait MapsUserDataStream
     /**
      * Synthesize an ALGO_UPDATE execution type by namespacing the native
      * status under an `ALGO_` prefix. ALGO_UPDATE frames do not carry an
-     * `o.x` execution-type field, but their status (NEW / FILLED /
-     * CANCELED / EXPIRED) carries the same semantic load. Prefixing with
+     * `o.x` execution-type field, but their lifecycle status carries
+     * the same semantic load. Prefixing with
      * `ALGO_` keeps the dispatch allowlist explicit — `ALGO_NEW` only
      * matches algo-order events, not regular ORDER_TRADE_UPDATE NEW
      * events that we never want to dispatch through the Order model.
@@ -229,9 +229,10 @@ trait MapsUserDataStream
     private function canonicalOrderStatus(?string $nativeStatus): string
     {
         return match ($nativeStatus) {
-            'NEW' => 'NEW',
+            'NEW', 'TRIGGERING' => 'NEW',
             'PARTIALLY_FILLED' => 'PARTIALLY_FILLED',
             'FILLED' => 'FILLED',
+            'TRIGGERED', 'FINISHED' => 'TRIGGERED',
             'CANCELED' => 'CANCELLED',
             'EXPIRED' => 'EXPIRED',
             'REJECTED' => 'REJECTED',

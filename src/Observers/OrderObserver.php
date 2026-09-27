@@ -73,6 +73,8 @@ final readonly class OrderObserver
         if (($isImmutableExecution && $model->status !== $persistedStatus)
             || $isTerminalRegressingToWorking) {
             $model->status = $persistedStatus;
+            $model->price = $model->getRawOriginal('price');
+            $model->quantity = $model->getRawOriginal('quantity');
         }
 
         if ($model->status === OrderStatus::Filled->value && $model->filled_at === null) {

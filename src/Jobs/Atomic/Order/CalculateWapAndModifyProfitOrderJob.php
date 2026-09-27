@@ -160,6 +160,7 @@ class CalculateWapAndModifyProfitOrderJob extends BaseApiableJob
         // the matching engine has not yet committed the triggering fill
         // into breakEvenPrice — the WAP would be computed against stale
         // data. Fail the step so the parent retries with a fresh snapshot.
+        $this->reconcileIncompleteExecutions();
         $expectedQty = $this->expectedPositionQty();
         if (Math::lt($this->positionQty, $expectedQty, $scale)) {
             throw new RuntimeException(sprintf(
@@ -184,7 +185,9 @@ class CalculateWapAndModifyProfitOrderJob extends BaseApiableJob
 
         // 5) Format price & quantity for exchange
         $formattedPrice = api_format_price($target, $this->position->exchangeSymbol);
-        $formattedQty = api_format_quantity($this->positionQty, $this->position->exchangeSymbol);
+        // Amendment quantity includes executions already consumed by this order.
+        $orderQty = Math::add($this->positionQty, (string) ($this->profitOrder->filled_quantity ?? '0'), $scale);
+        $formattedQty = api_format_quantity($orderQty, $this->position->exchangeSymbol);
 
         // 6) Capture old values for logging
         $oldQty = (string) ($this->profitOrder->quantity ?? '0');
@@ -512,25 +515,53 @@ class CalculateWapAndModifyProfitOrderJob extends BaseApiableJob
     }
 
     /**
-     * Sum of filled order quantities we know locally — market entry plus
-     * every FILLED DCA LIMIT order the DB has seen. This is the minimum
-     * the exchange's positionAmt must reflect for the WAP math to be using
-     * a trustworthy breakEvenPrice. Short positions are represented by the
-     * absolute quantity (same convention as $this->positionQty).
+     * Recover execution totals that predate orders.filled_quantity. Terminal
+     * cancelled orders may still own partial fills, so a missing total cannot
+     * be treated as zero when sizing the profit order.
+     */
+    protected function reconcileIncompleteExecutions(): void
+    {
+        foreach ($this->position->orders()
+            ->whereIn('type', ['MARKET', 'LIMIT', 'PROFIT-LIMIT', 'PROFIT-MARKET', 'STOP-MARKET', 'MARKET-CANCEL'])
+            ->whereIn('status', ['PARTIALLY_FILLED', 'CANCELLED', 'EXPIRED'])
+            ->get() as $order) {
+            $order->refreshFilledQuantity();
+
+            if ($order->filled_quantity === null) {
+                throw new RuntimeException(sprintf(
+                    'Executed quantity unavailable for order #%d on position #%d; refusing to size the profit order from incomplete fills.',
+                    $order->id,
+                    $this->position->id,
+                ));
+            }
+        }
+    }
+
+    /**
+     * Remaining owned exposure: cumulative entry executions minus exit executions.
+     * Cancelled and partially filled orders retain their executed quantities.
+     * Legacy FILLED rows without execution tracking fall back to their quantity.
      */
     protected function expectedPositionQty(): string
     {
-        return (string) $this->position->orders()
-            ->whereIn('type', ['MARKET', 'LIMIT'])
-            ->where('status', 'FILLED')
-            ->sum('quantity');
+        $quantity = '0';
+        foreach ($this->position->orders()->get() as $order) {
+            $filled = $order->filled_quantity ?? ($order->status === 'FILLED' ? $order->quantity : '0');
+            if (in_array($order->type, ['MARKET', 'LIMIT'], true)) {
+                $quantity = Math::add($quantity, (string) $filled);
+            } elseif (in_array($order->type, ['PROFIT-LIMIT', 'PROFIT-MARKET', 'STOP-MARKET', 'MARKET-CANCEL'], true)) {
+                $quantity = Math::sub($quantity, (string) $filled);
+            }
+        }
+
+        return Math::gt($quantity, '0') ? $quantity : '0';
     }
 
     /**
      * Never resize Kraite's TP to cover fills it does not own.
      *
      * Exchange position quantity and break-even price aggregate every fill on
-     * the symbol and side. When they exceed the local FILLED entry ledger,
+     * the symbol and side. When they exceed the local execution ledger,
      * derive both values from Kraite's orders instead.
      */
     protected function capWapToOwnedExposure(string $expectedQty, int $scale): void
@@ -543,19 +574,21 @@ class CalculateWapAndModifyProfitOrderJob extends BaseApiableJob
 
         $filledEntries = $this->position->orders()
             ->whereIn('type', ['MARKET', 'LIMIT'])
-            ->where('status', 'FILLED')
-            ->get(['price', 'quantity']);
+            ->get(['price', 'quantity', 'status', 'filled_quantity']);
 
         $ownedQuantity = '0';
         $ownedNotional = '0';
 
         foreach ($filledEntries as $entry) {
             $price = (string) ($entry->price ?? '0');
-            $quantity = (string) ($entry->quantity ?? '0');
+            $quantity = (string) ($entry->filled_quantity ?? ($entry->status === 'FILLED' ? $entry->quantity : '0'));
+            if (! Math::gt($quantity, '0', $scale)) {
+                continue;
+            }
 
-            if (! Math::gt($price, '0', $scale) || ! Math::gt($quantity, '0', $scale)) {
+            if (! Math::gt($price, '0', $scale)) {
                 throw new RuntimeException(sprintf(
-                    'Cannot isolate Kraite-owned WAP for position #%d: FILLED entry #%d has invalid price=%s quantity=%s.',
+                    'Cannot isolate Kraite-owned WAP for position #%d: Executed entry #%d has invalid price=%s quantity=%s.',
                     $this->position->id,
                     $entry->id,
                     $price,
@@ -571,7 +604,7 @@ class CalculateWapAndModifyProfitOrderJob extends BaseApiableJob
             );
         }
 
-        if (! Math::equal($ownedQuantity, $expectedQty, $scale) || ! Math::gt($ownedQuantity, '0', $scale)) {
+        if (! Math::equal($this->expectedPositionQty(), $expectedQty, $scale) || ! Math::gt($ownedQuantity, '0', $scale)) {
             throw new RuntimeException(sprintf(
                 'Cannot isolate Kraite-owned WAP for position #%d: local filled quantity changed during calculation (expected=%s actual=%s).',
                 $this->position->id,
@@ -580,7 +613,7 @@ class CalculateWapAndModifyProfitOrderJob extends BaseApiableJob
             ));
         }
 
-        $this->positionQty = $ownedQuantity;
+        $this->positionQty = $expectedQty;
         $this->breakEvenPrice = Math::div($ownedNotional, $ownedQuantity, $scale);
     }
 

@@ -4,10 +4,14 @@ declare(strict_types=1);
 
 namespace Kraite\Core\Trading\Exchange;
 
+use GuzzleHttp\Exception\RequestException;
 use GuzzleHttp\Psr7\Response;
 use Illuminate\Support\Facades\Log;
+use Illuminate\Validation\ValidationException;
+use Kraite\Core\Exceptions\NonNotifiableException;
 use Kraite\Core\Models\Account;
 use Kraite\Core\Models\Order;
+use Kraite\Core\Support\FreezeMode;
 use Kraite\Core\Support\Math;
 use Kraite\Core\Support\Proxies\ApiDataMapperProxy;
 use Kraite\Core\Support\ValueObjects\ApiProperties;
@@ -192,6 +196,8 @@ final class OrderExchangeOperations
             ?? $apiResponse->result['original_quantity']
             ?? null;
 
+        $this->order->recordFilledQuantity($apiResponse->result['executed_quantity'] ?? null);
+
         $this->updateSyncedAttributes([
             'status' => $apiResponse->result['status'],
             'quantity' => $this->resolveSyncedQuantity($incomingQuantity),
@@ -224,9 +230,15 @@ final class OrderExchangeOperations
      */
     public function apiPlaceDefault(): ApiResponse
     {
+        $isBinance = $this->apiAccount()->apiSystem->canonical === 'binance';
+        if ($isBinance && $this->order->opened_at !== null && $this->order->exchange_order_id === null) {
+            return $this->reconcileBinancePlacement(false);
+        }
+
         $this->apiProperties = $this->apiMapper()->preparePlaceOrderProperties($this->order);
         $this->apiProperties->set('account', $this->apiAccount());
-        $this->apiResponse = $this->apiAccount()->withApi()->placeOrder($this->apiProperties);
+        $submit = fn () => $this->apiAccount()->withApi()->placeOrder($this->apiProperties);
+        $this->apiResponse = $isBinance ? $this->submitBinanceOrder($submit) : $submit();
 
         $finalResponse = new ApiResponse(
             response: $this->apiResponse,
@@ -249,9 +261,13 @@ final class OrderExchangeOperations
      */
     public function apiPlaceAlgo(): ApiResponse
     {
+        if ($this->order->opened_at !== null && $this->order->exchange_order_id === null) {
+            return $this->reconcileBinancePlacement(true);
+        }
+
         $this->apiProperties = $this->apiMapper()->preparePlaceAlgoOrderProperties($this->order);
         $this->apiProperties->set('account', $this->apiAccount());
-        $this->apiResponse = $this->apiAccount()->withApi()->placeAlgoOrder($this->apiProperties);
+        $this->apiResponse = $this->submitBinanceOrder(fn () => $this->apiAccount()->withApi()->placeAlgoOrder($this->apiProperties));
 
         $finalResponse = new ApiResponse(
             response: $this->apiResponse,
@@ -264,6 +280,48 @@ final class OrderExchangeOperations
         ]);
 
         return $finalResponse;
+    }
+
+    private function reconcileBinancePlacement(bool $algo): ApiResponse
+    {
+        $response = $algo ? $this->apiQueryAlgo() : $this->apiQueryDefault();
+        $orderId = $response->result['order_id'] ?? null;
+        if ($orderId === null || $orderId === '') {
+            throw new \RuntimeException('Uncertain Binance placement could not be reconciled.');
+        }
+
+        $this->order->updateSaving(['exchange_order_id' => (string) $orderId]);
+        $response->result['orderId'] = (string) $orderId;
+
+        return $response;
+    }
+
+    private function submitBinanceOrder(callable $submit): Response
+    {
+        FreezeMode::assertExternalTrafficAllowed('Order submission');
+        $this->order->updateSaving(['opened_at' => now()]);
+
+        try {
+            return $submit();
+        } catch (ValidationException|NonNotifiableException $exception) {
+            $this->order->updateSaving(['opened_at' => null]);
+            throw $exception;
+        } catch (RequestException $exception) {
+            $status = $exception->getResponse()?->getStatusCode();
+            $error = json_decode((string) $exception->getResponse()?->getBody(), true);
+            $code = (int) ($error['code'] ?? 0);
+            $message = $error['msg'] ?? '';
+            $unknownExecution = in_array($code, [-1000, -1006, -1007], true);
+            $definiteRejection = ($status !== null && $status >= 400 && $status < 500 && $status !== 408 && ! $unknownExecution)
+                || $code === -1008
+                || ($status === 503 && in_array($message, ['Service Unavailable.', 'Internal error; unable to process your request. Please try again.'], true));
+
+            if ($definiteRejection) {
+                $this->order->updateSaving(['opened_at' => null]);
+            }
+
+            throw $exception;
+        }
     }
 
     /**
