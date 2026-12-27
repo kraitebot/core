@@ -36,7 +36,7 @@ Not released. Back up the database before migrating: one migration deletes dupli
 
 - [SECURITY] Provider keys are masked in notification logs, exchange keys stay out of the change log, mail webhooks with an invalid timestamp are refused, and a tracked migration no longer contains credentials.
 - [FIXED] One failing channel no longer stops the others, the empty-wallet alert is sent once, and app alerts count as delivered only when Expo confirms them.
-- [DEPENDENCIES] The Telegram notification channel is a declared requirement.
+- [DEPENDENCIES] The Telegram notification channel is a declared requirement, and Predis 3.8 is accepted next to 2.x.
 
 ### Maintenance
 
