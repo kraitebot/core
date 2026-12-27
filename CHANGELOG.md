@@ -2,6 +2,15 @@
 
 All notable changes to this project will be documented in this file.
 
+## 1.109.1 - 2026-12-27
+
+Use this version instead of 1.109.0, whose GitHub check failed. The upgrade notes of 1.109.0 apply: back up the database before migrating.
+
+### Maintenance
+
+- [FIXED] The Binance order-change mapper imports the order model with its exact name. Behavior is unchanged.
+- [IMPROVED] The import check compares names with exact capitals, so it finds this mistake on Windows as well as on Linux.
+
 ## 1.109.0 - 2026-12-27
 
 Back up the database before migrating: one migration deletes duplicate income rows.

@@ -4,7 +4,8 @@ declare(strict_types=1);
 
 /**
  * Fails when a source file imports a package class that has no file.
- * `php -l` accepts such an import; it only breaks when the line runs.
+ * `php -l` accepts such an import; it only breaks when the line runs. Names are
+ * compared with the listed files, so a wrong capital fails on Windows as well.
  */
 $root = dirname(__DIR__, 2);
 $folders = [
@@ -12,7 +13,14 @@ $folders = [
     'Kraite\\Core\\Database\\Seeders\\' => 'database/seeders/',
     'Kraite\\Core\\' => 'src/',
 ];
+$known = [];
 $missing = [];
+
+foreach (['src', 'database'] as $folder) {
+    foreach (new RecursiveIteratorIterator(new RecursiveDirectoryIterator($root.'/'.$folder, FilesystemIterator::SKIP_DOTS)) as $file) {
+        $known[str_replace('\\', '/', substr($file->getPathname(), strlen($root) + 1))] = true;
+    }
+}
 
 foreach (['src', 'database', 'routes'] as $folder) {
     foreach (new RecursiveIteratorIterator(new RecursiveDirectoryIterator($root.'/'.$folder, FilesystemIterator::SKIP_DOTS)) as $file) {
@@ -25,9 +33,9 @@ foreach (['src', 'database', 'routes'] as $folder) {
         foreach ($imports[1] as $class) {
             foreach ($folders as $namespace => $path) {
                 if (str_starts_with($class, $namespace)) {
-                    $target = $root.'/'.$path.str_replace('\\', '/', substr($class, strlen($namespace))).'.php';
+                    $target = $path.str_replace('\\', '/', substr($class, strlen($namespace))).'.php';
 
-                    if (! is_file($target)) {
+                    if (! isset($known[$target])) {
                         $missing[] = $file->getPathname().': '.$class;
                     }
 

@@ -5,13 +5,13 @@ declare(strict_types=1);
 namespace Kraite\Core\Support\ApiDataMappers\Binance\ApiRequests;
 
 use GuzzleHttp\Psr7\Response;
-use Kraite\Core\Models\order;
+use Kraite\Core\Models\Order;
 use Kraite\Core\Support\Math;
 use Kraite\Core\Support\ValueObjects\ApiProperties;
 
 trait MapsOrderModify
 {
-    public function prepareOrderModifyProperties(order $order, $quantity, $price): ApiProperties
+    public function prepareOrderModifyProperties(Order $order, $quantity, $price): ApiProperties
     {
         $properties = new ApiProperties;
         $properties->set('relatable', $order);

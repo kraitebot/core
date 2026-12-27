@@ -10,6 +10,10 @@
 
 ---
 
+## Changes in v1.109.1
+
+Corrects the capitals of one import and makes the import check find such mistakes on every system. Behavior is the same as in v1.109.0; use this version instead of it.
+
 ## Changes in v1.109.0
 
 Back up the database before migrating: one migration deletes duplicate income rows. After a recovery, openings stay off when the exchange did not answer for an account or an account could not be rebuilt, and a position is never rebuilt from an incomplete order list. Profit imports store every record once, and the public win rate and days in profit now use real results. Subscriptions cannot be charged twice when the nightly run and a payment notice meet. Provider keys are masked in notification logs, and commands that empty tables check the environment first. Predis 3.8 is accepted next to 2.x.
