@@ -4,7 +4,7 @@ All notable changes to this project will be documented in this file.
 
 ## 1.109.0 - 2026-12-27
 
-Not released. Back up the database before migrating: one migration deletes duplicate income rows.
+Back up the database before migrating: one migration deletes duplicate income rows.
 
 ### Recovery and position protection
 
