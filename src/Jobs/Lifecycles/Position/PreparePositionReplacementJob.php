@@ -23,7 +23,7 @@ use StepDispatcher\Models\Step;
  * 1. QueryAccountPositionsJob → fetch fresh positions snapshot
  * 2. VerifyPositionExistsOnExchangeJob → read snapshot and decide:
  *    - Position GONE → dispatches CancelPositionJob
- *    - Position EXISTS → dispatches ReplacePositionOrdersJob
+ *    - Position EXISTS → dispatches SmartReplaceOrdersJob
  */
 final class PreparePositionReplacementJob extends BaseApiableJob
 {

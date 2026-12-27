@@ -6,8 +6,8 @@ namespace Kraite\Core\Commands\Tests;
 
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Support\Facades\Cache;
-use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\File;
+use Kraite\Core\Concerns\Commands\EmptiesTables;
 use Kraite\Core\Models\Account;
 use Kraite\Core\Models\ApiSystem;
 use Kraite\Core\Models\ExchangeSymbol;
@@ -21,6 +21,8 @@ use StepDispatcher\Support\BaseCommand;
 
 final class TestNotificationCommand extends BaseCommand
 {
+    use EmptiesTables;
+
     protected $signature = 'test:notification
                             {canonical : Notification canonical to test (server_rate_limit_exceeded, server_ip_forbidden, server_ip_not_whitelisted, server_ip_rate_limited, server_ip_banned, server_account_blocked, stale_dispatched_steps_detected, stale_priority_steps_detected, exchange_symbol_no_taapi_data, token_delisting, slow_query_detected, private_beta_email_verification, private_beta_welcome_password_reset, password_reset)}
                             {--times=1 : Number of times to send the notification (tests throttling)}
@@ -32,6 +34,10 @@ final class TestNotificationCommand extends BaseCommand
 
     public function handle(): int
     {
+        if ($this->option('clean') && $this->refusesToEmptyTables()) {
+            return self::FAILURE;
+        }
+
         // Temporarily enable notifications for this command execution
         $wasEnabled = config('kraite.notifications_enabled', false);
         config(['kraite.notifications_enabled' => true]);
@@ -47,7 +53,7 @@ final class TestNotificationCommand extends BaseCommand
         if ($this->option('clean')) {
             $this->verboseWarn('🗑️  Cleaning notification logs, cache, and Laravel log...');
 
-            DB::table('notification_logs')->truncate();
+            $this->emptyTables(['notification_logs']);
             $this->verboseInfo('✓ Truncated notification_logs table');
 
             Cache::flush();

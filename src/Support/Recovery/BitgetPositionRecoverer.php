@@ -86,7 +86,6 @@ final class BitgetPositionRecoverer extends AbstractPositionRecoverer
     protected function fetchHistoricalFills(Position $position, array $exchangePosition): array
     {
         $symbol = (string) ($exchangePosition['symbol'] ?? $position->exchangeSymbol->asset);
-        $positionAmt = (float) $this->absQuantity($exchangePosition);
 
         $properties = new ApiProperties;
         $properties->set('relatable', $position);
@@ -101,6 +100,7 @@ final class BitgetPositionRecoverer extends AbstractPositionRecoverer
             $response = $this->account->withApi()->accountTrades($properties);
             $body = json_decode((string) $response->getBody(), associative: true);
         } catch (Throwable $e) {
+            $this->orderListingFailed = true;
             $this->report->warning("Bitget accountTrades fetch failed for {$symbol} on account #{$this->account->id}: {$e->getMessage()}");
 
             return [];
@@ -119,66 +119,24 @@ final class BitgetPositionRecoverer extends AbstractPositionRecoverer
             fn (array $fill): bool => $this->fillBelongsToPosition($fill, $position, $symbol),
         ));
 
-        // Window the fill list to only those that built the current
-        // open slot. Bitget orders fills newest-first by default; we
-        // sort defensively. The walk subtracts entry-fill qty (open)
-        // and adds close-fill qty (close) going back in time — when
-        // running hits 0, the position was born.
-        $fills = $this->windowFillsToCurrentPosition($fills, $positionAmt);
+        $orders = $this->ordersFromFills(
+            $fills,
+            $this->absQuantity($exchangePosition),
+            ['id' => ['orderId'], 'qty' => ['baseVolume'], 'price' => ['price'], 'time' => ['cTime']],
+            static fn (array $fill): bool => mb_strtolower((string) ($fill['tradeSide'] ?? '')) === 'open',
+        );
 
-        $byOrder = [];
-        foreach ($fills as $fill) {
-            $orderId = (string) ($fill['orderId'] ?? '');
-            if ($orderId === '') {
-                continue;
-            }
-
-            $qty = (string) ($fill['baseVolume'] ?? '0');
-            $price = (string) ($fill['price'] ?? '0');
-            $time = (int) ($fill['cTime'] ?? 0);
-
-            if (! isset($byOrder[$orderId])) {
-                $byOrder[$orderId] = [
-                    'orderId' => $orderId,
-                    'symbol' => $symbol,
-                    'side' => mb_strtoupper((string) ($fill['side'] ?? '')),
-                    'tradeSide' => (string) ($fill['tradeSide'] ?? ''),
-                    'qty_total' => '0',
-                    'price_qty_sum' => '0',
-                    'time_max' => 0,
-                ];
-            }
-
-            $byOrder[$orderId]['qty_total'] = bcadd($byOrder[$orderId]['qty_total'], $qty, 8);
-            $byOrder[$orderId]['price_qty_sum'] = bcadd(
-                $byOrder[$orderId]['price_qty_sum'],
-                bcmul($price, $qty, 8),
-                8
-            );
-            $byOrder[$orderId]['time_max'] = max($byOrder[$orderId]['time_max'], $time);
-        }
-
-        $orders = [];
-        foreach ($byOrder as $row) {
-            $totalQty = $row['qty_total'];
-            $avgPrice = Math::gt((string) $totalQty, '0')
-                ? bcdiv($row['price_qty_sum'], $totalQty, 8)
-                : '0';
-
-            $orders[] = [
-                'orderId' => $row['orderId'],
-                'symbol' => $row['symbol'],
-                'side' => $row['side'],
-                'tradeSide' => $row['tradeSide'],
-                'price' => $avgPrice,
-                'baseVolume' => $totalQty,
-                'cTime' => $row['time_max'],
-                '_localType' => $row['tradeSide'] === 'open' ? 'MARKET' : 'MARKET-CANCEL',
-                '_localStatus' => 'FILLED',
-            ];
-        }
-
-        return $orders;
+        return array_map(static fn (array $order): array => [
+            'orderId' => $order['orderId'],
+            'symbol' => $symbol,
+            'side' => $order['side'],
+            'tradeSide' => (string) ($order['first']['tradeSide'] ?? ''),
+            'price' => $order['price'],
+            'baseVolume' => $order['qty'],
+            'cTime' => $order['time'],
+            '_localType' => $order['type'],
+            '_localStatus' => $order['status'],
+        ], $orders);
     }
 
     /**
@@ -220,12 +178,7 @@ final class BitgetPositionRecoverer extends AbstractPositionRecoverer
             ?? $exchangeOrder['uTime']
             ?? $exchangeOrder['updatedTime']
             ?? null;
-        $openedAt = null;
-        if ($rawTime !== null) {
-            $secs = (int) $rawTime;
-            $secs = $secs > 9_999_999_999 ? intdiv($secs, 1000) : $secs;
-            $openedAt = date('Y-m-d H:i:s', $secs);
-        }
+        $openedAt = self::exchangeTime($rawTime);
 
         $filledAt = $isFilled ? $openedAt : null;
 
@@ -253,50 +206,6 @@ final class BitgetPositionRecoverer extends AbstractPositionRecoverer
             'opened_at' => $openedAt,
             'filled_at' => $filledAt,
         ];
-    }
-
-    /**
-     * Walk Bitget fills newest-first, accumulating signed qty until
-     * the running total equals `positionAmt`. The fills returned are
-     * exactly those that built the currently-open slot; older fills
-     * belong to PRIOR closed positions on the same symbol and must
-     * not be attributed here.
-     *
-     * Sign convention: Bitget's `tradeSide` is the open/close flag.
-     * Walking back in time, an `open` fill subtracts from the running
-     * size (because before that fill the slot was smaller) and a
-     * `close` fill adds (because before the close that qty was still
-     * part of the slot).
-     *
-     * @param  array<int, array<string, mixed>>  $fills
-     * @return array<int, array<string, mixed>>
-     */
-    protected function windowFillsToCurrentPosition(array $fills, float $positionAmt): array
-    {
-        if ($positionAmt <= 0.0 || $fills === []) {
-            return $fills;
-        }
-
-        usort($fills, static fn (array $a, array $b): int => (int) ($b['cTime'] ?? 0) <=> (int) ($a['cTime'] ?? 0));
-
-        $running = $positionAmt;
-        $epsilon = 1e-9;
-        $kept = [];
-
-        foreach ($fills as $fill) {
-            if ($running <= $epsilon) {
-                break;
-            }
-
-            $kept[] = $fill;
-
-            $qty = (float) ($fill['baseVolume'] ?? 0);
-            $tradeSide = mb_strtolower((string) ($fill['tradeSide'] ?? ''));
-
-            $running += $tradeSide === 'open' ? -$qty : +$qty;
-        }
-
-        return array_values($kept);
     }
 
     /**
@@ -344,6 +253,7 @@ final class BitgetPositionRecoverer extends AbstractPositionRecoverer
                 $response = $this->account->withApi()->getCurrentOpenOrders($properties);
                 $body = json_decode((string) $response->getBody(), associative: true);
             } catch (Throwable $e) {
+                $this->orderListingFailed = true;
                 $this->report->warning("Bitget getCurrentOpenOrders failed for {$symbol} on account #{$this->account->id}: {$e->getMessage()}");
 
                 return [];
@@ -389,6 +299,7 @@ final class BitgetPositionRecoverer extends AbstractPositionRecoverer
                 $response = $this->account->withApi()->getPlanOrders($properties);
                 $body = json_decode((string) $response->getBody(), associative: true);
             } catch (Throwable $e) {
+                $this->orderListingFailed = true;
                 $this->report->warning("Bitget getPlanOrders failed for {$symbol} on account #{$this->account->id}: {$e->getMessage()}");
 
                 return [];

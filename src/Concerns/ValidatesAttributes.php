@@ -6,6 +6,7 @@ namespace Kraite\Core\Concerns;
 
 use Illuminate\Support\Facades\Validator;
 use InvalidArgumentException;
+use Kraite\Core\Support\ApiLogSanitizer;
 
 trait ValidatesAttributes
 {
@@ -20,7 +21,7 @@ trait ValidatesAttributes
 
             foreach ($failedRules as $field => $failures) {
                 foreach ($failures as $rule => $details) {
-                    $value = $data[$field] ?? 'undefined';
+                    $value = $this->describeValue((string) $field, $data[$field] ?? 'undefined');
                     $ruleDetails = is_array($details) ? json_encode($details) : $details;
                     $message .= "\nField: {$field}, Value: {$value}, Failed Rule: {$rule}, Rule Details: {$ruleDetails}";
                 }
@@ -28,5 +29,12 @@ trait ValidatesAttributes
 
             throw new InvalidArgumentException($message);
         }
+    }
+
+    private function describeValue(string $field, mixed $value): string
+    {
+        $safe = ApiLogSanitizer::payload([$field => $value])[$field];
+
+        return is_scalar($safe) ? (string) $safe : (string) json_encode($safe);
     }
 }

@@ -109,12 +109,37 @@ final class Wallet
     }
 
     /**
+     * Run the monthly renewal only when it is still due. The answer is read
+     * under the row lock, so a payment callback that renewed, or a pause
+     * that started, while the caller held an older copy is respected.
+     * Returns null when nothing was due.
+     *
+     * @throws InsufficientFundsException when wallet < tier rate.
+     */
+    public function renewIfDue(User $user): ?WalletTransaction
+    {
+        return DB::transaction(function () use ($user): ?WalletTransaction {
+            $locked = User::lockForUpdate()->findOrFail($user->id);
+
+            $isDue = $locked->is_active
+                && $locked->subscription_id !== null
+                && $locked->subscription_paused_at === null
+                && ! $locked->isTrialActive()
+                && $locked->subscription_renews_at !== null
+                && ! $locked->subscription_renews_at->isFuture();
+
+            return $isDue ? $this->runRenewal($user) : null;
+        });
+    }
+
+    /**
      * Run a monthly renewal: debit one tier rate from the wallet and
      * push the renewal anchor forward atomically. Used by the daily
      * midnight cron and by the read-only-unlock path on a top-up.
      *
      * The new renewal anchor defaults to (current anchor + 1 month),
-     * or (now + 1 month) when no anchor is set. Callers can override
+     * or (now + 1 month) when no anchor is set. A month without that day
+     * ends on its last day. Callers can override
      * via $newRenewsAt — the read-only-unlock path passes
      * (now + 1 month - 1 day) so the day of unlock counts as day 1
      * of the new cycle.
@@ -154,8 +179,8 @@ final class Wallet
 
             $newAnchor = $newRenewsAt ?? (
                 $locked->subscription_renews_at !== null
-                    ? $locked->subscription_renews_at->copy()->addMonth()
-                    : now()->addMonth()
+                    ? $locked->subscription_renews_at->copy()->addMonthNoOverflow()
+                    : now()->addMonthNoOverflow()
             );
 
             $newBalance = Math::sub($current, $rate);

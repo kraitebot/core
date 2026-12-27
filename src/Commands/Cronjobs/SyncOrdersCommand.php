@@ -4,8 +4,8 @@ declare(strict_types=1);
 
 namespace Kraite\Core\Commands\Cronjobs;
 
-use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
+use Kraite\Core\Concerns\Commands\EmptiesTables;
 use Kraite\Core\Jobs\Lifecycles\Order\PrepareSyncOrdersJob;
 use Kraite\Core\Models\Order;
 use Kraite\Core\Models\Position;
@@ -26,6 +26,8 @@ use Throwable;
  */
 final class SyncOrdersCommand extends BaseCommand
 {
+    use EmptiesTables;
+
     /**
      * The name and signature of the console command.
      *
@@ -59,25 +61,20 @@ final class SyncOrdersCommand extends BaseCommand
             // genuinely needed, that's a separate explicitly-named,
             // audit-logged command, not a flag on the every-five-minute
             // sync cron.
-            if (! app()->environment(['local', 'testing'])) {
-                $this->error(sprintf(
-                    '[SYNC-ORDERS] --clean refused: current environment is "%s". This flag only runs in local or testing.',
-                    app()->environment()
-                ));
-
+            if ($this->refusesToEmptyTables()) {
                 return self::FAILURE;
             }
 
             $this->verboseInfo('Truncating steps and related tables (preserving positions and orders)...');
 
-            DB::statement('SET FOREIGN_KEY_CHECKS=0;');
-            DB::table('steps')->truncate();
-            DB::table('steps_dispatcher_ticks')->truncate();
-            DB::table('api_request_logs')->truncate();
-            DB::table('api_snapshots')->truncate();
-            DB::table('notification_logs')->truncate();
-            DB::table('model_logs')->truncate();
-            DB::statement('SET FOREIGN_KEY_CHECKS=1;');
+            $this->emptyTables([
+                'steps',
+                'steps_dispatcher_ticks',
+                'api_request_logs',
+                'api_snapshots',
+                'notification_logs',
+                'model_logs',
+            ]);
 
             $this->verboseInfo('✓ Tables truncated (positions and orders preserved)');
 

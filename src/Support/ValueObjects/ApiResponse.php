@@ -12,7 +12,7 @@ final class ApiResponse
 
     public array $result;
 
-    public function __construct(?Response $response = null, ?array $result = [])
+    public function __construct(?Response $response = null, array $result = [])
     {
         $this->response = $response;
         $this->result = $result;

@@ -544,17 +544,7 @@ class CalculateWapAndModifyProfitOrderJob extends BaseApiableJob
      */
     protected function expectedPositionQty(): string
     {
-        $quantity = '0';
-        foreach ($this->position->orders()->get() as $order) {
-            $filled = $order->filled_quantity ?? ($order->status === 'FILLED' ? $order->quantity : '0');
-            if (in_array($order->type, ['MARKET', 'LIMIT'], true)) {
-                $quantity = Math::add($quantity, (string) $filled);
-            } elseif (in_array($order->type, ['PROFIT-LIMIT', 'PROFIT-MARKET', 'STOP-MARKET', 'MARKET-CANCEL'], true)) {
-                $quantity = Math::sub($quantity, (string) $filled);
-            }
-        }
-
-        return Math::gt($quantity, '0') ? $quantity : '0';
+        return $this->position->executedQuantity(lessExits: true);
     }
 
     /**
@@ -574,7 +564,7 @@ class CalculateWapAndModifyProfitOrderJob extends BaseApiableJob
 
         $filledEntries = $this->position->orders()
             ->whereIn('type', ['MARKET', 'LIMIT'])
-            ->get(['price', 'quantity', 'status', 'filled_quantity']);
+            ->get(['id', 'price', 'quantity', 'status', 'filled_quantity']);
 
         $ownedQuantity = '0';
         $ownedNotional = '0';

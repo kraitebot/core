@@ -6,7 +6,6 @@ namespace Kraite\Core\Abstracts;
 
 use Exception;
 use Kraite\Core\Concerns\BaseApiableJob\HandlesApiJobExceptions;
-use Kraite\Core\Concerns\BaseApiableJob\HandlesApiJobLifecycle;
 use Kraite\Core\Contracts\ClientLevelApiThrottler;
 use Kraite\Core\Exceptions\NonNotifiableException;
 use Kraite\Core\Models\ApiSystem;
@@ -19,7 +18,6 @@ use Throwable;
 abstract class BaseApiableJob extends BaseQueueableJob
 {
     use HandlesApiJobExceptions;
-    use HandlesApiJobLifecycle;
 
     public ?BaseExceptionHandler $exceptionHandler;
 

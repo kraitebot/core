@@ -6,6 +6,7 @@ namespace Kraite\Core\Commands\Cronjobs;
 
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
+use Kraite\Core\Concerns\Commands\EmptiesTables;
 use Kraite\Core\Jobs\Atomic\ApiSystem\ReconcileSymbolLabelsWithCmcJob;
 use Kraite\Core\Jobs\Atomic\ApiSystem\UpsertExchangeSymbolsFromExchangeJob;
 use Kraite\Core\Jobs\Lifecycles\ApiSystem\DiscoverCMCTokensForOrphanedSymbolsJob;
@@ -37,6 +38,8 @@ use StepDispatcher\Support\BaseCommand;
  */
 final class RefreshExchangeSymbolsCommand extends BaseCommand
 {
+    use EmptiesTables;
+
     protected $signature = 'kraite:cron-refresh-exchange-symbols
                             {--clean : Truncate all operational tables and start fresh}
                             {--exchange= : Only refresh a specific exchange (binance, bybit, kucoin, bitget)}
@@ -47,22 +50,24 @@ final class RefreshExchangeSymbolsCommand extends BaseCommand
     public function handle(): int
     {
         if ($this->option('clean')) {
-            $this->verboseWarn('Cleaning operational tables...');
+            if ($this->refusesToEmptyTables()) {
+                return self::FAILURE;
+            }
 
-            DB::statement('SET FOREIGN_KEY_CHECKS=0;');
+            $this->verboseWarn('Cleaning operational tables...');
 
             // Truncate all operational tables for a complete fresh start.
             // NOTE: symbols table is NEVER cleaned as it contains core reference data.
             // exchange_symbols IS cleaned - it will be repopulated from exchange APIs.
-            DB::table('steps')->truncate();
-            DB::table('steps_dispatcher_ticks')->truncate();
-            DB::table('exchange_symbols')->truncate();
-            DB::table('candles')->truncate();
-            DB::table('api_request_logs')->truncate();
-            DB::table('forbidden_hostnames')->truncate();
-            DB::table('notification_logs')->truncate();
-
-            DB::statement('SET FOREIGN_KEY_CHECKS=1;');
+            $this->emptyTables([
+                'steps',
+                'steps_dispatcher_ticks',
+                'exchange_symbols',
+                'candles',
+                'api_request_logs',
+                'forbidden_hostnames',
+                'notification_logs',
+            ]);
 
             cleanLogsFolder();
 

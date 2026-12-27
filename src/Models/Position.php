@@ -58,23 +58,6 @@ final class Position extends BaseModel
         'bscs_score' => 'integer',
     ];
 
-    public function logMutators(): array
-    {
-        return [
-            'exchange_symbol_id' => static function ($model, $old, $new, $type) {
-                $model->refresh();
-
-                return $model->parsed_trading_pair;
-            },
-
-            'account_id' => static function ($model, $old, $new, $type) {
-                $model->refresh();
-
-                return $model->account->user->name;
-            },
-        ];
-    }
-
     public function steps()
     {
         return $this->morphMany(Step::class, 'relatable');

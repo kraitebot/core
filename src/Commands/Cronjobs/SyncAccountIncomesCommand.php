@@ -5,7 +5,9 @@ declare(strict_types=1);
 namespace Kraite\Core\Commands\Cronjobs;
 
 use Carbon\CarbonImmutable;
+use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Log;
 use Kraite\Core\Models\Account;
 use StepDispatcher\Support\BaseCommand;
 use Throwable;
@@ -56,7 +58,13 @@ class SyncAccountIncomesCommand extends BaseCommand
 
     public function handle(): int
     {
+        // Binance is the only exchange whose income ledger is read here. An
+        // account that stopped trading still has funding and closes to mirror.
         $accounts = Account::query()
+            ->withoutConnectivityDrafts()
+            ->whereHas('apiSystem', static fn (Builder $exchanges): Builder => $exchanges->canonical('binance'))
+            ->whereNotNull('binance_api_key')
+            ->whereNotNull('binance_api_secret')
             ->when($this->option('account'), fn ($query) => $query->where('id', (int) $this->option('account')))
             ->get();
 
@@ -66,6 +74,10 @@ class SyncAccountIncomesCommand extends BaseCommand
             } catch (Throwable $exception) {
                 // One account's exchange trouble must not stop the others, and
                 // must never take the scheduler down with it.
+                Log::warning('[SyncAccountIncomes] income sync failed; profit figures of this account may be outdated', [
+                    'account_id' => $account->id,
+                    'exception' => $exception::class,
+                ]);
                 $this->report("income sync failed for account {$account->id}: ".$exception->getMessage());
             }
         }
@@ -79,13 +91,14 @@ class SyncAccountIncomesCommand extends BaseCommand
         $syncedFrom = $account->incomes_synced_from;
 
         // First run backfills as far as the exchange will serve; later runs
-        // resume just before the newest record already stored.
-        $from = $syncedFrom === null
-            ? $now->subMonths(self::BACKFILL_MONTHS)
-            : $this->resumePoint($account, $now);
+        // resume just before the newest record already stored. A backfill too
+        // long for one run resumes the same way, without being complete yet.
+        $backfillFrom = $now->subMonths(self::BACKFILL_MONTHS);
+        $from = $this->resumePoint($account, $now, $backfillFrom);
 
         $cursor = $from;
         $stored = 0;
+        $reachedNow = false;
 
         for ($page = 0; $page < self::MAX_PAGES_PER_RUN; $page++) {
             $records = $this->fetchIncomePage(
@@ -95,32 +108,45 @@ class SyncAccountIncomesCommand extends BaseCommand
             );
 
             if ($records === []) {
+                $reachedNow = true;
+
                 break;
             }
 
             $stored += $this->store($account, $records);
 
             if (count($records) < self::PAGE_SIZE) {
+                $reachedNow = true;
+
                 break;
             }
 
-            // Walk forward from the newest record in this page. The +1ms stops
-            // the last record being re-served forever on a full page.
+            // Walk forward from the newest record in this page. A page can end
+            // between two records of the same millisecond (a profit and its
+            // fee), so the next page starts at that same millisecond and the
+            // unique key absorbs the overlap. Only a page that brought no
+            // later moment moves on by 1ms, or it would be served forever.
             $latest = max(array_map(static fn (array $r): int => (int) ($r['time'] ?? 0), $records));
 
             if ($latest <= 0) {
                 break;
             }
 
-            $cursor = CarbonImmutable::createFromTimestampMs($latest + 1);
+            $cursor = CarbonImmutable::createFromTimestampMs(
+                $latest > $cursor->getTimestampMs() ? $latest : $latest + 1,
+            );
         }
 
-        // Only widen the authoritative window; never narrow it, or a later run
-        // would strand days that earlier runs had already covered.
-        $account->incomes_synced_from = $syncedFrom === null
-            ? $from
-            : min($syncedFrom, $from);
-        $account->save();
+        // The profit figures trust this ledger from the stamped moment on, so
+        // a first import is stamped only once it has caught up with today.
+        // After that the window is never narrowed, or a later run would strand
+        // days that earlier runs had already covered.
+        if ($syncedFrom !== null || $reachedNow) {
+            $account->incomes_synced_from = $syncedFrom === null
+                ? $backfillFrom
+                : min($syncedFrom, $from);
+            $account->save();
+        }
 
         $this->report("account {$account->id}: {$stored} income records synced from {$from->toDateTimeString()}");
     }
@@ -154,23 +180,26 @@ class SyncAccountIncomesCommand extends BaseCommand
     }
 
     /**
-     * Where an incremental run should resume: shortly before the newest record
-     * already stored, or the existing authoritative start when nothing is
-     * stored yet.
+     * Where a run should resume: shortly before the newest record already
+     * stored, or the start of the window when nothing is stored yet.
      */
-    private function resumePoint(Account $account, CarbonImmutable $now): CarbonImmutable
+    private function resumePoint(Account $account, CarbonImmutable $now, CarbonImmutable $backfillFrom): CarbonImmutable
     {
         $latest = DB::table('account_incomes')
             ->where('account_id', $account->id)
             ->max('occurred_at');
 
         if ($latest === null) {
-            return CarbonImmutable::parse((string) $account->incomes_synced_from);
+            return $account->incomes_synced_from === null
+                ? $backfillFrom
+                : CarbonImmutable::parse((string) $account->incomes_synced_from);
         }
 
-        return CarbonImmutable::parse((string) $latest)
+        $resume = CarbonImmutable::parse((string) $latest)
             ->subMinutes(self::OVERLAP_MINUTES)
             ->min($now);
+
+        return $account->incomes_synced_from === null ? $resume->max($backfillFrom) : $resume;
     }
 
     /**
@@ -194,7 +223,9 @@ class SyncAccountIncomesCommand extends BaseCommand
                 'account_id' => $account->id,
                 'tran_id' => $tranId,
                 'income_type' => $incomeType,
-                'symbol' => ($record['symbol'] ?? '') !== '' ? (string) $record['symbol'] : null,
+                // Empty text, not null: null values never match in the unique
+                // key, so a transfer would be stored again by every overlap.
+                'symbol' => (string) ($record['symbol'] ?? ''),
                 'income' => (string) ($record['income'] ?? '0'),
                 'asset' => ($record['asset'] ?? '') !== '' ? (string) $record['asset'] : null,
                 'occurred_at' => CarbonImmutable::createFromTimestampMs($time)->toDateTimeString(),

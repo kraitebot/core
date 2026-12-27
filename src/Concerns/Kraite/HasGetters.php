@@ -65,12 +65,15 @@ trait HasGetters
     /**
      * Which BTC-correlation series token discovery reads
      * (rolling | pearson | spearman). Singleton column wins; NULL
-     * inherits the config default.
+     * inherits the config default. The value becomes part of a column name
+     * in raw SQL, so anything outside the known series reads as rolling.
      */
     public static function correlationType(): string
     {
-        return self::first()?->td_correlation_type
+        $type = self::first()?->td_correlation_type
             ?? (string) config('kraite.token_discovery.correlation_type', 'rolling');
+
+        return in_array($type, ['rolling', 'pearson', 'spearman'], strict: true) ? $type : 'rolling';
     }
 
     /**

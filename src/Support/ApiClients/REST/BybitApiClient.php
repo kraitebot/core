@@ -37,11 +37,18 @@ final class BybitApiClient extends BaseApiClient
         $timestamp = now()->getTimestampMs();
         $recvWindow = ApiSystem::canonical('bybit')->first()->recvwindow_margin;
 
-        // Build query string from options
-        $queryString = http_build_query($apiRequest->properties->getOr('options', []));
+        // Bybit V5 signs the query string of a GET and the JSON body of a
+        // POST: timestamp + api_key + recv_window + (queryString | body)
+        $options = $apiRequest->properties->getOr('options', []);
 
-        // Bybit V5 signature for GET: timestamp + api_key + recv_window + queryString
-        $signaturePayload = $timestamp.$this->credentials->get('api_key').$recvWindow.$queryString;
+        if (mb_strtoupper($apiRequest->method) === 'GET') {
+            $signedContent = http_build_query($options);
+        } else {
+            $signedContent = json_encode((object) $options, JSON_THROW_ON_ERROR);
+            $apiRequest->properties->set('body', $signedContent);
+        }
+
+        $signaturePayload = $timestamp.$this->credentials->get('api_key').$recvWindow.$signedContent;
 
         $signature = hash_hmac(
             'sha256',
@@ -80,12 +87,13 @@ final class BybitApiClient extends BaseApiClient
             $timestamp = now()->getTimestampMs();
             $recvWindow = (string) data_get($options, 'headers.X-BAPI-RECV-WINDOW');
             $query = $options['query'] ?? [];
-            $queryString = http_build_query(is_array($query) ? $query : []);
+            $body = $options['body'] ?? null;
+            $signedContent = is_string($body) ? $body : http_build_query(is_array($query) ? $query : []);
 
             $options['headers']['X-BAPI-TIMESTAMP'] = $timestamp;
             $options['headers']['X-BAPI-SIGN'] = hash_hmac(
                 'sha256',
-                $timestamp.$apiKey.$recvWindow.$queryString,
+                $timestamp.$apiKey.$recvWindow.$signedContent,
                 $this->credentials->get('api_secret')
             );
         }

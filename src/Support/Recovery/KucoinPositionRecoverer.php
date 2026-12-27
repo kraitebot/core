@@ -73,6 +73,7 @@ final class KucoinPositionRecoverer extends AbstractPositionRecoverer
             $response = $this->account->withApi()->getFills($properties);
             $body = json_decode((string) $response->getBody(), associative: true);
         } catch (Throwable $e) {
+            $this->orderListingFailed = true;
             $this->report->warning("KuCoin getFills failed for {$symbol} on account #{$this->account->id}: {$e->getMessage()}");
 
             return [];
@@ -83,7 +84,24 @@ final class KucoinPositionRecoverer extends AbstractPositionRecoverer
             return [];
         }
 
-        return $this->bucketFillsByOrderId($list, $symbol);
+        $direction = $this->normaliseDirection($exchangePosition);
+        $orders = $this->ordersFromFills(
+            $list,
+            $this->absQuantity($exchangePosition),
+            ['id' => ['orderId', 'id'], 'qty' => ['size', 'filledSize'], 'price' => ['price'], 'time' => ['tradeTime', 'createdAt']],
+            fn (array $fill): bool => $this->isEntrySide($fill, $direction),
+        );
+
+        return array_map(static fn (array $order): array => [
+            'orderId' => $order['orderId'],
+            'symbol' => $symbol,
+            'side' => $order['side'],
+            'price' => $order['price'],
+            'size' => $order['qty'],
+            'createdAt' => $order['time'],
+            '_localType' => $order['type'],
+            '_localStatus' => $order['status'],
+        ], $orders);
     }
 
     protected function toLocalOrderAttributes(Position $position, array $exchangeOrder, bool $isFilled): array
@@ -106,12 +124,7 @@ final class KucoinPositionRecoverer extends AbstractPositionRecoverer
             ?? '0');
 
         $rawTime = $exchangeOrder['createdAt'] ?? $exchangeOrder['updatedAt'] ?? null;
-        $openedAt = null;
-        if ($rawTime !== null) {
-            $secs = (int) $rawTime;
-            $secs = $secs > 9_999_999_999 ? intdiv($secs, 1000) : $secs;
-            $openedAt = date('Y-m-d H:i:s', $secs);
-        }
+        $openedAt = self::exchangeTime($rawTime);
 
         $filledAt = $isFilled ? $openedAt : null;
 
@@ -148,6 +161,7 @@ final class KucoinPositionRecoverer extends AbstractPositionRecoverer
 
             $body = json_decode((string) $response->getBody(), associative: true);
         } catch (Throwable $e) {
+            $this->orderListingFailed = true;
             $kind = $stop ? 'getStopOrders' : 'getCurrentOpenOrders';
             $this->report->warning("KuCoin {$kind} failed for {$symbol} on account #{$this->account->id}: {$e->getMessage()}");
 
@@ -157,65 +171,6 @@ final class KucoinPositionRecoverer extends AbstractPositionRecoverer
         $list = $body['data']['items'] ?? $body['data'] ?? [];
 
         return is_array($list) ? $list : [];
-    }
-
-    /**
-     * Group raw fills by orderId, sum qty, average price (qty-weighted).
-     * Same shape contract the Binance recoverer uses.
-     */
-    protected function bucketFillsByOrderId(array $fills, string $symbol): array
-    {
-        $byOrder = [];
-        foreach ($fills as $fill) {
-            $orderId = (string) ($fill['orderId'] ?? $fill['id'] ?? '');
-            if ($orderId === '') {
-                continue;
-            }
-
-            $qty = (string) ($fill['size'] ?? $fill['filledSize'] ?? '0');
-            $price = (string) ($fill['price'] ?? '0');
-            $time = (int) ($fill['tradeTime'] ?? $fill['createdAt'] ?? 0);
-
-            if (! isset($byOrder[$orderId])) {
-                $byOrder[$orderId] = [
-                    'orderId' => $orderId,
-                    'symbol' => $symbol,
-                    'side' => mb_strtoupper((string) ($fill['side'] ?? '')),
-                    'qty_total' => '0',
-                    'price_qty_sum' => '0',
-                    'time_max' => 0,
-                ];
-            }
-
-            $byOrder[$orderId]['qty_total'] = bcadd($byOrder[$orderId]['qty_total'], $qty, 8);
-            $byOrder[$orderId]['price_qty_sum'] = bcadd(
-                $byOrder[$orderId]['price_qty_sum'],
-                bcmul($price, $qty, 8),
-                8
-            );
-            $byOrder[$orderId]['time_max'] = max($byOrder[$orderId]['time_max'], $time);
-        }
-
-        $orders = [];
-        foreach ($byOrder as $row) {
-            $totalQty = $row['qty_total'];
-            $avgPrice = Math::gt((string) $totalQty, '0')
-                ? bcdiv($row['price_qty_sum'], $totalQty, 8)
-                : '0';
-
-            $orders[] = [
-                'orderId' => $row['orderId'],
-                'symbol' => $row['symbol'],
-                'side' => $row['side'],
-                'price' => $avgPrice,
-                'size' => $totalQty,
-                'createdAt' => $row['time_max'],
-                '_localType' => 'MARKET',
-                '_localStatus' => 'FILLED',
-            ];
-        }
-
-        return $orders;
     }
 
     protected function mapOrderType(array $exchangeOrder, bool $isStop): string

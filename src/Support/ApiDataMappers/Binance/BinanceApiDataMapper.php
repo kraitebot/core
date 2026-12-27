@@ -27,6 +27,7 @@ use Kraite\Core\Support\ApiDataMappers\Binance\ApiRequests\MapsSymbolConfigQuery
 use Kraite\Core\Support\ApiDataMappers\Binance\ApiRequests\MapsSymbolMarginType;
 use Kraite\Core\Support\ApiDataMappers\Binance\ApiRequests\MapsTokenLeverageRatios;
 use Kraite\Core\Support\ApiDataMappers\Binance\ApiRequests\MapsUserDataStream;
+use Kraite\Core\Support\ApiDataMappers\Concerns\NormalisesSymbols;
 use SensitiveParameter;
 
 final class BinanceApiDataMapper extends BaseDataMapper
@@ -52,6 +53,7 @@ final class BinanceApiDataMapper extends BaseDataMapper
     use MapsSymbolMarginType;
     use MapsTokenLeverageRatios;
     use MapsUserDataStream;
+    use NormalisesSymbols;
 
     public function long()
     {

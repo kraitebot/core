@@ -9,6 +9,7 @@ use Illuminate\Foundation\Auth\User as AuthUser;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Log;
+use Illuminate\Support\Facades\Notification as NotificationFacade;
 use InvalidArgumentException;
 use Kraite\Core\Enums\NotificationLogStatus;
 use Kraite\Core\Enums\NotificationSeverity;
@@ -310,23 +311,26 @@ final class NotificationService
         // bubbling exception cascades into "process dies → respawn →
         // mark prices stale → watchdog fires more notifications →
         // Pushover 429 again". 2026-05-03 incident.
+        $alert = new AlertNotification(
+            message: $messageData['emailMessage'],
+            title: $messageData['title'],
+            canonical: $canonical,
+            severity: $messageData['severity'],
+            pushoverMessage: $messageData['pushoverMessage'],
+            additionalParameters: $additionalParameters,
+            telegramMessage: $messageData['telegramMessage'] ?? null,
+            relatable: $relatable,
+            emailBlocks: $messageData['emailBlocks'] ?? null,
+            forceChannels: $channels,
+        );
+
         try {
-            $user->notify(
-                new AlertNotification(
-                    message: $messageData['emailMessage'],
-                    title: $messageData['title'],
-                    canonical: $canonical,
-                    severity: $messageData['severity'],
-                    pushoverMessage: $messageData['pushoverMessage'],
-                    additionalParameters: $additionalParameters,
-                    telegramMessage: $messageData['telegramMessage'] ?? null,
-                    relatable: $relatable,
-                    emailBlocks: $messageData['emailBlocks'] ?? null,
-                    forceChannels: $channels,
-                )
-            );
+            $user->notify($alert);
         } catch (Throwable $e) {
-            if ($deliveryClaimKey !== null) {
+            $hasReachedUser = self::sendRemainingChannels($user, $alert, $canonical);
+
+            // The claim protects the channels that did deliver from a repeat.
+            if ($deliveryClaimKey !== null && ! $hasReachedUser) {
                 try {
                     Cache::forget($deliveryClaimKey);
                 } catch (Throwable $cacheException) {
@@ -345,10 +349,43 @@ final class NotificationService
                 'channel_exception' => $e::class,
             ]);
 
-            return false;
+            return $hasReachedUser;
         }
 
         return true;
+    }
+
+    /**
+     * Laravel stops at the first channel that throws. Deliver the channels it
+     * never reached, each on its own, so one provider cannot silence the rest.
+     *
+     * @return bool True when at least one channel delivered the alert
+     */
+    private static function sendRemainingChannels(AuthUser $user, AlertNotification $alert, string $canonical): bool
+    {
+        $attempted = $alert->attemptedChannels();
+
+        // The failure came before any channel, so it is not one channel's fault.
+        if ($attempted === []) {
+            return false;
+        }
+
+        $hasReachedUser = count($attempted) > 1;
+
+        foreach (array_diff($alert->via($user), $attempted) as $channel) {
+            try {
+                NotificationFacade::sendNow($user, $alert, [$channel]);
+                $hasReachedUser = true;
+            } catch (Throwable $e) {
+                Log::warning('[NotificationService] remaining channel failed', [
+                    'canonical' => $canonical,
+                    'channel' => $channel,
+                    'channel_exception' => $e::class,
+                ]);
+            }
+        }
+
+        return $hasReachedUser;
     }
 
     private static function databaseThrottleClaimKey(string $canonical, object $relatable): string

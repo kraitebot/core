@@ -6,6 +6,7 @@ namespace Kraite\Core\Support;
 
 use Carbon\CarbonInterface;
 use Illuminate\Support\Facades\Cache;
+use Illuminate\Support\Str;
 use StepDispatcher\Support\Steps;
 
 /**
@@ -67,6 +68,32 @@ final class MaintenanceMode
      * heals on the same shift.
      */
     public const DEFAULT_TTL_SECONDS = 1800;
+
+    /**
+     * Pause every dispatcher, unless somebody paused them already. Returns a
+     * token for `resumeStepsDispatchFor()`, or null when the existing pause
+     * belongs to somebody else.
+     */
+    public static function claimStepsDispatchPause(string $reason): ?string
+    {
+        $token = (string) Str::uuid();
+
+        return Cache::add(self::STEPS_DISPATCH_KEY, [
+            'reason' => $reason,
+            'paused_at' => now()->toIso8601String(),
+            'expires_in_seconds' => self::DEFAULT_TTL_SECONDS,
+            'prefix' => null,
+            'token' => $token,
+        ], self::DEFAULT_TTL_SECONDS) ? $token : null;
+    }
+
+    /** End the pause of this token. A pause that replaced it stays. */
+    public static function resumeStepsDispatchFor(string $token): void
+    {
+        if ((Cache::get(self::STEPS_DISPATCH_KEY)['token'] ?? null) === $token) {
+            Cache::forget(self::STEPS_DISPATCH_KEY);
+        }
+    }
 
     public static function pauseStepsDispatch(
         string $reason,

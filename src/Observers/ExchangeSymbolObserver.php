@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Kraite\Core\Observers;
 
+use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Support\Once;
 use Kraite\Core\Models\ApiSystem;
 use Kraite\Core\Models\ExchangeSymbol;
@@ -30,6 +31,7 @@ final class ExchangeSymbolObserver
         'btc_correlation_pearson',
         'btc_correlation_spearman',
         'btc_correlation_rolling',
+        'btc_correlation_stability',
         'btc_elasticity_long',
         'btc_elasticity_short',
     ];
@@ -91,9 +93,11 @@ final class ExchangeSymbolObserver
             // Rule 1: Binance symbols always overlap with themselves
             $model->overlaps_with_binance = true;
 
-            // Rule 3: If Binance symbol is being delisted, mark other exchanges' overlaps as false
+            // Rule 3: When the last Binance pair of a coin is being delisted, mark other exchanges' overlaps as false
             if ($this->isBeingDelisted($model, $apiSystem->canonical)) {
-                $this->setOtherExchangesOverlap($model, false);
+                if (! $this->binanceStillLists($model)) {
+                    $this->setOtherExchangesOverlap($model, false);
+                }
             } elseif ((bool) $model->getRawOriginal('is_marked_for_delisting')
                 && ! $model->is_marked_for_delisting
                 && ! $model->isDelisted()) {
@@ -178,7 +182,7 @@ final class ExchangeSymbolObserver
         }
 
         // Direct token match
-        $directMatch = ExchangeSymbol::where('api_system_id', $binanceSystemId)
+        $directMatch = $this->listedOnBinance($binanceSystemId)
             ->where('token', $token)
             ->exists();
 
@@ -193,7 +197,7 @@ final class ExchangeSymbolObserver
                 ->first();
 
             if ($mapping !== null) {
-                return ExchangeSymbol::where('api_system_id', $binanceSystemId)
+                return $this->listedOnBinance($binanceSystemId)
                     ->where('token', $mapping->binance_token)
                     ->exists();
             }
@@ -219,8 +223,34 @@ final class ExchangeSymbolObserver
             return false;
         }
 
-        return ExchangeSymbol::where('api_system_id', $binanceSystemId)
+        return $this->listedOnBinance($binanceSystemId)
             ->where('symbol_id', $symbolId)
+            ->exists();
+    }
+
+    /**
+     * One rule for "Binance lists this coin": a pair marked for removal does
+     * not count.
+     *
+     * @return Builder<ExchangeSymbol>
+     */
+    private function listedOnBinance(int $binanceSystemId): Builder
+    {
+        return ExchangeSymbol::query()
+            ->where('api_system_id', $binanceSystemId)
+            ->where('is_marked_for_delisting', false);
+    }
+
+    /** True when another Binance pair of the same coin remains. */
+    private function binanceStillLists(ExchangeSymbol $removed): bool
+    {
+        return $this->listedOnBinance((int) $removed->api_system_id)
+            ->whereKeyNot($removed->getKey())
+            ->when(
+                $removed->symbol_id !== null,
+                fn ($query) => $query->where('symbol_id', $removed->symbol_id),
+                fn ($query) => $query->where('token', $removed->token),
+            )
             ->exists();
     }
 

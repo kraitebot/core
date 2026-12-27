@@ -4,15 +4,11 @@ declare(strict_types=1);
 
 namespace Kraite\Core\Observers;
 
-use Illuminate\Support\Facades\Http;
-use Illuminate\Support\Facades\Log;
 use Kraite\Core\Models\User;
-use Throwable;
+use Kraite\Core\Support\Notifications\TelegramPairingNotifier;
 
 final class UserObserver
 {
-    private const string TELEGRAM_API_BASE = 'https://api.telegram.org';
-
     private const string WELCOME_BODY = "✅ <b>Welcome to Kraite</b>\n\n".
         "Notifications channel paired.\n\n".
         "<i>This is a one-way channel — alerts only. Replies aren't read. ".
@@ -66,31 +62,6 @@ final class UserObserver
      */
     private function sendTelegramWelcomeIfPaired(User $model): void
     {
-        $chatId = $model->telegram_chat_id;
-
-        if (! $chatId) {
-            return;
-        }
-
-        $token = config('services.telegram-bot-api.token');
-
-        if (! $token) {
-            return;
-        }
-
-        try {
-            Http::asForm()
-                ->post(self::TELEGRAM_API_BASE."/bot{$token}/sendMessage", [
-                    'chat_id' => $chatId,
-                    'text' => self::WELCOME_BODY,
-                    'parse_mode' => 'HTML',
-                ]);
-        } catch (Throwable $exception) {
-            Log::warning('[UserObserver] Telegram welcome send failed; swallowed', [
-                'user_id' => $model->id,
-                'chat_id' => $chatId,
-                'error' => $exception->getMessage(),
-            ]);
-        }
+        TelegramPairingNotifier::welcome($model->telegram_chat_id, self::WELCOME_BODY, ['user_id' => $model->id]);
     }
 }

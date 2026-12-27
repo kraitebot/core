@@ -49,11 +49,17 @@ final class ProjectionCompounder
             return null;
         }
 
+        // The window ends when the trader's day ends, which is not midnight UTC
+        // for most traders. Move both ends by the same distance, so that days
+        // are counted on the trader's calendar.
+        $until = $window->end->utc();
+        $toTraderDay = (int) $until->diffInSeconds($until->endOfDay());
+
         $endWallet = self::compoundWallet(
             currentWallet: $currentWallet,
             dailyPct: $dailyPct,
-            from: CarbonImmutable::now(),
-            until: $window->end,
+            from: CarbonImmutable::now('UTC')->addSeconds($toTraderDay),
+            until: $until->addSeconds($toTraderDay),
             scale: $scale,
         );
 

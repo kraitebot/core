@@ -7,13 +7,12 @@ namespace Kraite\Core\Observers;
 use Kraite\Core\Enums\NotificationLogStatus;
 use Kraite\Core\Models\NotificationLog;
 use Kraite\Core\Models\User;
-use NotificationChannels\Pushover\PushoverChannel;
 
 final class NotificationLogObserver
 {
     /**
      * Handle the NotificationLog "updated" event.
-     * Triggers bounce alert notifications and manages user behaviour flags.
+     * Manages the user behaviour flag that announces a bounced email.
      */
     public function updated(NotificationLog $notificationLog): void
     {
@@ -50,7 +49,7 @@ final class NotificationLogObserver
     }
 
     /**
-     * Handle bounce detection - send alert and set behaviour flag.
+     * Handle bounce detection - set the behaviour flag.
      */
     private function handleBounceDetection(NotificationLog $notificationLog): void
     {
@@ -62,28 +61,9 @@ final class NotificationLogObserver
             return;
         }
 
-        // ALWAYS set the behaviour flag regardless of whether we send notification
         $behaviours = $user->behaviours ?? [];
         $behaviours['should_announce_bounced_email'] = true;
         $user->behaviours = $behaviours;
-        $user->save();
-
-        // Skip notification if user doesn't have pushover_key
-        if (! $user->pushover_key) {
-            return;
-        }
-
-        // Save original notification channels
-        $originalChannels = $user->notification_channels;
-
-        // Temporarily replace channels with ONLY Pushover (to avoid mail bounce loop)
-        $user->notification_channels = [PushoverChannel::class];
-        $user->save();
-
-        // Removed bounce_alert_to_pushover notification - invalid canonical
-
-        // Restore original notification channels
-        $user->notification_channels = $originalChannels;
         $user->save();
     }
 

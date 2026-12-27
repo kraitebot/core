@@ -6,9 +6,9 @@ namespace Kraite\Core\Jobs\Atomic\Order;
 
 use Kraite\Core\Abstracts\BaseApiableJob;
 use Kraite\Core\Abstracts\BaseExceptionHandler;
+use Kraite\Core\Concerns\BaseApiableJob\ResolvesStopLossInputs;
 use Kraite\Core\Models\Order;
 use Kraite\Core\Models\Position;
-use Kraite\Core\Support\TpSlResolver;
 use Kraite\Core\Trading\Kraite;
 use Throwable;
 
@@ -38,6 +38,8 @@ use Throwable;
  */
 final class PlaceStopLossOrderJob extends BaseApiableJob
 {
+    use ResolvesStopLossInputs;
+
     public Position $position;
 
     public ?Order $stopLossOrder = null;
@@ -114,78 +116,25 @@ final class PlaceStopLossOrderJob extends BaseApiableJob
         return true;
     }
 
-    /**
-     * Resolve the anchor price for the stop-loss calculation.
-     *
-     *   total_limit_orders === 0  → opening_price (MARKET fill, simple-trade mode)
-     *   total_limit_orders >= 1   → lastLimitOrder()->price (deepest DCA rung)
-     *
-     * Returns null when the relevant anchor isn't available yet — the caller
-     * (`startOrFail`) treats that as "not ready" rather than throwing on a
-     * downstream null deref inside `computeApiable`.
-     */
-    public function resolveAnchorPrice(): ?string
+    protected function anchorWithoutLadder(): ?string
     {
-        if ((int) $this->position->total_limit_orders === 0) {
-            $opening = $this->position->opening_price;
-
-            if ($opening === null || $opening === '') {
-                return null;
-            }
-
-            return (string) $opening;
-        }
-
-        $lastLimitOrder = $this->position->lastLimitOrder();
-
-        if ($lastLimitOrder === null) {
-            if ($this->position->status !== 'opening'
-                || $this->position->account->apiSystem->canonical !== 'binance'
-                || $this->position->opening_price === null || $this->position->quantity === null) {
-                return null;
-            }
-
-            $symbol = $this->position->exchangeSymbol;
-            $ladder = Kraite::calculateLimitOrdersData(
-                $this->position->total_limit_orders,
-                $this->position->direction,
-                $this->position->opening_price,
-                $this->position->quantity,
-                $symbol,
-                $symbol->limit_quantity_multipliers,
-            );
-
-            return $ladder === [] ? null : $ladder[array_key_last($ladder)]['price'];
-        }
-
-        return (string) $lastLimitOrder->price;
-    }
-
-    /**
-     * Resolve the SL percentage. Prefer the position-level snapshot set
-     * by PreparePositionDataJob; fall back to a live resolve through the
-     * same TpSlResolver if the snapshot is missing — same answer the
-     * resolver would have produced at prepare-time, just deferred. Keeps
-     * SL placement working across pre-migration positions and any future
-     * worker-cache mismatch where PrepareJob ran old code.
-     */
-    public function resolveStopLossPercentage(): ?string
-    {
-        $snapshot = $this->position->stop_market_percentage;
-        if ($snapshot !== null && $snapshot !== '') {
-            return (string) $snapshot;
-        }
-
-        $account = $this->position->account;
-        if ($account->stop_market_initial_percentage === null) {
+        if ($this->position->status !== 'opening'
+            || $this->position->account->apiSystem->canonical !== 'binance'
+            || $this->position->opening_price === null || $this->position->quantity === null) {
             return null;
         }
 
-        return TpSlResolver::resolve(
-            symbolValue: $this->position->exchangeSymbol?->stop_market_percentage,
-            accountOverride: (bool) $account->override_sl,
-            accountValue: (string) $account->stop_market_initial_percentage,
+        $symbol = $this->position->exchangeSymbol;
+        $ladder = Kraite::calculateLimitOrdersData(
+            $this->position->total_limit_orders,
+            $this->position->direction,
+            $this->position->opening_price,
+            $this->position->quantity,
+            $symbol,
+            $symbol->limit_quantity_multipliers,
         );
+
+        return $ladder === [] ? null : $ladder[array_key_last($ladder)]['price'];
     }
 
     public function computeApiable()

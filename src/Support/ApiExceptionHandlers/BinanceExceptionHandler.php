@@ -288,12 +288,21 @@ final class BinanceExceptionHandler extends BaseExceptionHandler
     {
         $now = Carbon::now();
 
-        // 1) Use base logic first (honors Retry-After or falls back)
-        $baseUntil = $this->baseRateLimitUntil($exception);
+        // 1) Retry-After wins.
+        $retryAfterUntil = $this->retryAfterUntil($exception);
 
-        // If parent already derived a future time (e.g., via Retry-After), keep it.
-        if ($baseUntil->greaterThan($now)) {
-            return $baseUntil;
+        if ($retryAfterUntil !== null) {
+            return $retryAfterUntil;
+        }
+
+        // Other retried errors (e.g. a recvWindow mismatch) have no window to
+        // wait for and keep the generic delay.
+        if (
+            ! $exception->hasResponse()
+            || (! $this->isRateLimited($exception)
+                && ! in_array($exception->getResponse()->getStatusCode(), [429, 418], strict: true))
+        ) {
+            return $this->baseRateLimitUntil($exception);
         }
 
         // 2) No usable Retry-After: examine Binance interval headers
@@ -327,7 +336,7 @@ final class BinanceExceptionHandler extends BaseExceptionHandler
         $candidate = $pick($orderCount) ?? $pick($usedWeight);
 
         // Compute next window reset from server Date (if present) or local now.
-        $serverNow = isset($meta['server_date']) ? Carbon::parse($meta['server_date']) : $now;
+        $serverNow = (isset($meta['server_date']) ? Carbon::parse($meta['server_date']) : $now->copy())->utc();
 
         if ($candidate) {
             $resetAt = $this->nextWindowResetAt(
@@ -336,12 +345,12 @@ final class BinanceExceptionHandler extends BaseExceptionHandler
                 (string) $candidate['intervalLetter']
             );
 
-            // Tiny jitter to avoid stampede at the exact boundary
-            return $resetAt->copy()->addMilliseconds(random_int(20, 80));
+            // Carries a tiny jitter to avoid stampede at the exact boundary
+            return $this->localResetAt($serverNow, $resetAt);
         }
 
         // 3) Last resort: next minute boundary (safe default for 429 without headers)
-        return $serverNow->copy()->startOfMinute()->addMinute()->addMilliseconds(random_int(20, 80));
+        return $this->localResetAt($serverNow, $serverNow->copy()->startOfMinute()->addMinute());
     }
 
     /**

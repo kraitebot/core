@@ -278,7 +278,7 @@ final class BybitExceptionHandler extends BaseExceptionHandler
         if (isset($headers['x-bapi-limit-reset-timestamp'])) {
             $resetTimestamp = (int) $headers['x-bapi-limit-reset-timestamp'];
             if ($resetTimestamp > 0) {
-                $resetAt = Carbon::createFromTimestampMs($resetTimestamp)->utc();
+                $resetAt = Carbon::createFromTimestampMs($resetTimestamp)->setTimezone(Carbon::now()->getTimezone());
 
                 // Add tiny jitter to avoid stampede at exact boundary
                 return $resetAt->copy()->addMilliseconds(random_int(20, 80));

@@ -83,8 +83,7 @@ trait MapsPositionsQuery
             ->map(function ($position) {
                 // Normalize the symbol format
                 if (isset($position['symbol'])) {
-                    $parts = $this->identifyBaseAndQuote($position['symbol']);
-                    $position['symbol'] = $this->baseWithQuote($parts['base'], $parts['quote']);
+                    $position['symbol'] = $this->normaliseSymbol((string) $position['symbol']);
                 }
 
                 // KuCoin uses positive qty for long, negative for short

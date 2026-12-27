@@ -20,6 +20,7 @@ use Kraite\Core\Support\ApiLogSanitizer;
 use Kraite\Core\Support\FreezeMode;
 use Kraite\Core\Support\HeaderSanitizer;
 use Kraite\Core\Support\Logging\ApiRequestLogRetention;
+use Kraite\Core\Support\SecretMasker;
 use Kraite\Core\Support\ValueObjects\ApiCredentials;
 use Kraite\Core\Support\ValueObjects\ApiRequest;
 use Psr\Http\Message\ResponseInterface;
@@ -138,7 +139,7 @@ abstract class BaseApiClient
                 'connect_timeout' => $this->httpConnectTimeout ?? 10,
                 'headers' => [
                     'Content-Type' => 'application/json',
-                    'Accept-Encoding' => 'application/json',
+                    'Accept-Encoding' => 'gzip',
                     'User-Agent' => 'api-client-php',
                 ],
                 'curl' => [
@@ -378,7 +379,7 @@ abstract class BaseApiClient
 
         $logData['completed_at'] = now();
         $logData['duration'] = max(0, (int) ((microtime(true) - $startTime) * 1000));
-        $logData['error_message'] = $exception->getMessage().' (line '.$exception->getLine().')';
+        $logData['error_message'] = SecretMasker::maskUrls($exception->getMessage()).' (line '.$exception->getLine().')';
 
         $this->updateRequestLogData($logData);
     }

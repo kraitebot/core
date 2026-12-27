@@ -25,6 +25,7 @@ use Kraite\Core\Support\ApiDataMappers\Kucoin\ApiRequests\MapsStopOrdersQuery;
 use Kraite\Core\Support\ApiDataMappers\Kucoin\ApiRequests\MapsSymbolConfigQuery;
 use Kraite\Core\Support\ApiDataMappers\Kucoin\ApiRequests\MapsSymbolMarginType;
 use Kraite\Core\Support\ApiDataMappers\Kucoin\ApiRequests\MapsTokenLeverageRatios;
+use Kraite\Core\Support\ApiDataMappers\Concerns\NormalisesSymbols;
 use Kraite\Core\Support\Math;
 use SensitiveParameter;
 
@@ -59,6 +60,7 @@ final class KucoinApiDataMapper extends BaseDataMapper
     use MapsSymbolConfigQuery;
     use MapsSymbolMarginType;
     use MapsTokenLeverageRatios;
+    use NormalisesSymbols;
 
     public function long()
     {

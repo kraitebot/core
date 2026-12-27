@@ -25,6 +25,7 @@ use Kraite\Core\Support\ApiDataMappers\Bybit\ApiRequests\MapsStopOrdersQuery;
 use Kraite\Core\Support\ApiDataMappers\Bybit\ApiRequests\MapsSymbolConfigQuery;
 use Kraite\Core\Support\ApiDataMappers\Bybit\ApiRequests\MapsSymbolMarginType;
 use Kraite\Core\Support\ApiDataMappers\Bybit\ApiRequests\MapsTokenLeverageRatios;
+use Kraite\Core\Support\ApiDataMappers\Concerns\NormalisesSymbols;
 use SensitiveParameter;
 
 final class BybitApiDataMapper extends BaseDataMapper
@@ -48,6 +49,7 @@ final class BybitApiDataMapper extends BaseDataMapper
     use MapsSymbolConfigQuery;
     use MapsSymbolMarginType;
     use MapsTokenLeverageRatios;
+    use NormalisesSymbols;
 
     public function long()
     {

@@ -5,8 +5,8 @@ declare(strict_types=1);
 namespace Kraite\Core\Commands\Cronjobs;
 
 use Illuminate\Support\Collection;
-use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
+use Kraite\Core\Concerns\Commands\EmptiesTables;
 use Kraite\Core\Jobs\Models\ExchangeSymbol\CalculateBtcCorrelationJob;
 use Kraite\Core\Jobs\Models\ExchangeSymbol\CalculateBtcElasticityJob;
 use Kraite\Core\Jobs\Models\ExchangeSymbol\DispatchPerSymbolKlineBlocksJob;
@@ -21,6 +21,8 @@ use StepDispatcher\Support\BaseCommand;
 
 final class FetchKlinesCommand extends BaseCommand
 {
+    use EmptiesTables;
+
     protected $signature = 'kraite:cron-fetch-klines
         {--clean : Truncate candles, steps, and related operational tables}
         {--exchange_symbol_id= : Fetch klines for a specific exchange symbol}
@@ -37,26 +39,23 @@ final class FetchKlinesCommand extends BaseCommand
     public function handle(): int
     {
         if ($this->option('clean')) {
+            if ($this->refusesToEmptyTables()) {
+                return self::FAILURE;
+            }
+
             $this->verboseWarn('Cleaning operational tables...');
 
-            DB::statement('SET FOREIGN_KEY_CHECKS=0;');
-
-            DB::table('steps')->truncate();
-            DB::table('steps_dispatcher_ticks')->truncate();
-            DB::table('candles')->truncate();
-            DB::table('api_request_logs')->truncate();
-            DB::table('notification_logs')->truncate();
-
-            // Clear correlation/elasticity data from exchange_symbols
-            ExchangeSymbol::query()->update([
-                'btc_correlation_pearson' => null,
-                'btc_correlation_spearman' => null,
-                'btc_correlation_rolling' => null,
-                'btc_elasticity_long' => null,
-                'btc_elasticity_short' => null,
-            ]);
-
-            DB::statement('SET FOREIGN_KEY_CHECKS=1;');
+            $this->emptyTables(
+                ['steps', 'steps_dispatcher_ticks', 'candles', 'api_request_logs', 'notification_logs'],
+                // Clear correlation/elasticity data from exchange_symbols
+                fn () => ExchangeSymbol::query()->update([
+                    'btc_correlation_pearson' => null,
+                    'btc_correlation_spearman' => null,
+                    'btc_correlation_rolling' => null,
+                    'btc_elasticity_long' => null,
+                    'btc_elasticity_short' => null,
+                ]),
+            );
 
             cleanLogsFolder();
 
@@ -589,7 +588,7 @@ final class FetchKlinesCommand extends BaseCommand
         int $limit,
         array $protectedExchangeSymbolIds = [],
     ): void {
-        if (empty($btcSymbolIds) || empty($exchangeSymbolIds)) {
+        if (empty($btcSymbolIds)) {
             return;
         }
 
@@ -597,6 +596,11 @@ final class FetchKlinesCommand extends BaseCommand
 
         foreach ($btcSymbolIds as $btcSymbolId) {
             $this->createKlineStepsForTimeframes($blockUuid, $btcSymbolId, $timeframes, $limit, 1);
+        }
+
+        // Bitcoin can be the only coin to refresh.
+        if (empty($exchangeSymbolIds)) {
+            return;
         }
 
         Step::create([

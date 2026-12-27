@@ -226,21 +226,22 @@ final class AccountTokenSelection
         $btcBiasedRestriction = $this->account->usesBtcBiasRestriction();
 
         /*
-         * If BTC has NO direction and btc_biased_restriction=true:
-         * Delete all position slots and return (STRICT mode)
-         */
-        if (! $btcDirection && $btcBiasedRestriction) {
-            $this->deletedCount = $this->deleteUnassignedPositionSlots();
-
-            return '';
-        }
-
-        /*
          * Determine algorithm mode:
          * - useBtcBias=true: Use single timeframe from BTC with correlation sign logic
          * - useBtcBias=false: Use fallback algorithm (all timeframes, no sign filtering)
          */
         $useBtcBias = filled($btcDirection) && filled($btcTimeframe);
+
+        /*
+         * If the BTC signal is missing or incomplete and
+         * btc_biased_restriction=true: delete all position slots and return
+         * (STRICT mode). The fallback algorithm is for relaxed accounts only.
+         */
+        if (! $useBtcBias && $btcBiasedRestriction) {
+            $this->deletedCount = $this->deleteUnassignedPositionSlots();
+
+            return '';
+        }
 
         /*
          * Step 6: Initialize Batch Exclusions Tracking

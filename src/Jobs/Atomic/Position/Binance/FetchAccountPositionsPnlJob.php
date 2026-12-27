@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Kraite\Core\Jobs\Atomic\Position\Binance;
 
+use Carbon\CarbonInterface;
 use Kraite\Core\Jobs\Atomic\Position\FetchAccountPositionsPnlJob as BaseFetchAccountPositionsPnlJob;
 use Kraite\Core\Models\Position;
 use Kraite\Core\Support\Math;
@@ -68,7 +69,7 @@ class FetchAccountPositionsPnlJob extends BaseFetchAccountPositionsPnlJob
     {
         $symbol = (string) $position->parsed_trading_pair;
         $startTime = $position->opened_at->getTimestampMs();
-        $endTime = $position->closed_at->addMinutes(5)->getTimestampMs();
+        $endTime = $this->bookingWindowEnd($position)->getTimestampMs();
 
         $realizedPnl = $this->sumIncomeEntries($symbol, 'REALIZED_PNL', $startTime, $endTime);
         $commission = $this->sumIncomeEntries($symbol, 'COMMISSION', $startTime, $endTime);
@@ -86,6 +87,27 @@ class FetchAccountPositionsPnlJob extends BaseFetchAccountPositionsPnlJob
         );
 
         return $net;
+    }
+
+    /**
+     * The exchange can book the last entries a little after the close. The
+     * extra time ends early when the same coin was opened again, because its
+     * opening fee belongs to the next position.
+     */
+    private function bookingWindowEnd(Position $position): CarbonInterface
+    {
+        $end = $position->closed_at->copy()->addMinutes(5);
+
+        $next = Position::query()
+            ->where('account_id', $position->account_id)
+            ->where('parsed_trading_pair', $position->parsed_trading_pair)
+            ->whereKeyNot($position->id)
+            ->whereNotNull('opened_at')
+            ->whereBetween('created_at', [$position->closed_at, $end])
+            ->oldest('created_at')
+            ->first();
+
+        return $next === null ? $end : $next->created_at;
     }
 
     /**

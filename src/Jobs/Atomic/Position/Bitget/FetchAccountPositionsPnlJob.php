@@ -4,7 +4,7 @@ declare(strict_types=1);
 
 namespace Kraite\Core\Jobs\Atomic\Position\Bitget;
 
-use Carbon\Carbon;
+use Illuminate\Support\Collection;
 use Kraite\Core\Enums\BitgetAccountMode;
 use Kraite\Core\Jobs\Atomic\Position\FetchAccountPositionsPnlJob as BaseFetchAccountPositionsPnlJob;
 use Kraite\Core\Models\Position;
@@ -49,8 +49,10 @@ class FetchAccountPositionsPnlJob extends BaseFetchAccountPositionsPnlJob
         $updated = 0;
         $skipped = 0;
 
+        $matches = $this->matchExchangePositions($positions, $exchangePositions);
+
         foreach ($positions as $position) {
-            $matched = $this->matchExchangePosition($position, $exchangePositions);
+            $matched = $matches[$position->id] ?? null;
 
             if ($matched === null) {
                 $skipped++;
@@ -79,32 +81,69 @@ class FetchAccountPositionsPnlJob extends BaseFetchAccountPositionsPnlJob
     }
 
     /**
-     * Match a local position to a Bitget history-position row
-     * by symbol + direction + time overlap.
+     * Give every local position its own Bitget history-position row, by
+     * symbol + direction + time overlap. Consecutive positions can touch the
+     * same row, so the pair with the longest overlap is settled first and
+     * its row is not used again.
+     *
+     * @param  Collection<int, Position>  $positions
+     * @param  array<int, array<string, mixed>>  $exchangePositions
+     * @return array<int, array<string, mixed>> position id => exchange row
      */
-    public function matchExchangePosition(Position $position, array $exchangePositions): ?array
+    private function matchExchangePositions(Collection $positions, array $exchangePositions): array
     {
-        $symbol = mb_strtoupper((string) $position->parsed_trading_pair);
-        $direction = mb_strtolower((string) $position->direction);
+        $pairs = [];
 
-        foreach ($exchangePositions as $exPos) {
-            $exSymbol = mb_strtoupper((string) ($exPos['symbol'] ?? ''));
-            $exSide = mb_strtolower((string) ($exPos['holdSide'] ?? $exPos['posSide'] ?? ''));
+        foreach ($positions as $position) {
+            foreach ($exchangePositions as $index => $exchangePosition) {
+                $overlap = $this->overlapMs($position, $exchangePosition);
 
-            if ($exSymbol !== $symbol || $exSide !== $direction) {
-                continue;
-            }
-
-            $exCreatedAt = Carbon::createFromTimestampMs((int) ($exPos['ctime'] ?? $exPos['createdTime'] ?? 0));
-            $exClosedAt = Carbon::createFromTimestampMs((int) ($exPos['utime'] ?? $exPos['updatedTime'] ?? 0));
-
-            // Time window overlap: exchange position overlaps with our position's lifetime
-            if ($exCreatedAt->lte($position->closed_at) && $exClosedAt->gte($position->opened_at)) {
-                return $exPos;
+                if ($overlap !== null) {
+                    $pairs[] = [$overlap, $position->id, $index];
+                }
             }
         }
 
-        return null;
+        usort($pairs, static fn (array $a, array $b): int => $b[0] <=> $a[0]);
+
+        $matches = [];
+        $usedRows = [];
+
+        foreach ($pairs as [, $positionId, $index]) {
+            if (! isset($matches[$positionId]) && ! isset($usedRows[$index])) {
+                $matches[$positionId] = $exchangePositions[$index];
+                $usedRows[$index] = true;
+            }
+        }
+
+        return $matches;
+    }
+
+    /**
+     * Shared time of a local and an exchange position, or null when they are
+     * not the same coin and direction or never overlap.
+     *
+     * @param  array<string, mixed>  $exchangePosition
+     */
+    private function overlapMs(Position $position, array $exchangePosition): ?int
+    {
+        $symbol = mb_strtoupper((string) ($exchangePosition['symbol'] ?? ''));
+        $side = mb_strtolower((string) ($exchangePosition['holdSide'] ?? $exchangePosition['posSide'] ?? ''));
+
+        if ($symbol !== mb_strtoupper((string) $position->parsed_trading_pair)
+            || $side !== mb_strtolower((string) $position->direction)) {
+            return null;
+        }
+
+        $overlap = min(
+            (int) ($exchangePosition['utime'] ?? $exchangePosition['updatedTime'] ?? 0),
+            $position->closed_at->getTimestampMs(),
+        ) - max(
+            (int) ($exchangePosition['ctime'] ?? $exchangePosition['createdTime'] ?? 0),
+            $position->opened_at->getTimestampMs(),
+        );
+
+        return $overlap >= 0 ? $overlap : null;
     }
 
     /**

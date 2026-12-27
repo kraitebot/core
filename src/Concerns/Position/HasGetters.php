@@ -46,8 +46,31 @@ trait HasGetters
     {
         return $this->orders()
             ->whereIn('type', ['LIMIT', 'MARKET'])
-            ->whereNotIn('status', ['CANCELLED', 'EXPIRED'])
+            ->whereNotIn('status', OrderStatus::terminalWithoutFillValues())
             ->get();
+    }
+
+    /**
+     * Executed entry quantity, with or without the quantity that has already
+     * left through exit orders. Cancelled and partially filled orders keep
+     * their executed quantity. Fully filled legacy rows without execution
+     * tracking fall back to their order quantity.
+     */
+    public function executedQuantity(bool $lessExits = false): string
+    {
+        $total = '0';
+
+        foreach ($this->orders()->get(['id', 'type', 'status', 'quantity', 'filled_quantity']) as $order) {
+            $filled = (string) ($order->filled_quantity ?? ($order->status === 'FILLED' ? ($order->quantity ?? '0') : '0'));
+
+            if (in_array($order->type, ['MARKET', 'LIMIT'], true)) {
+                $total = Math::add($total, $filled);
+            } elseif ($lessExits && in_array($order->type, ['PROFIT-LIMIT', 'PROFIT-MARKET', 'STOP-MARKET', 'MARKET-CANCEL'], true)) {
+                $total = Math::sub($total, $filled);
+            }
+        }
+
+        return Math::gt($total, '0') ? $total : '0';
     }
 
     /**
@@ -462,7 +485,7 @@ trait HasGetters
     {
         $next = $this->orders()
             ->where('type', 'LIMIT')
-            ->whereNotIn('status', ['FILLED', 'CANCELLED', 'EXPIRED'])
+            ->whereNotIn('status', [OrderStatus::Filled->value, ...OrderStatus::terminalWithoutFillValues()])
             ->orderBy('quantity')
             ->first();
 
@@ -490,11 +513,11 @@ trait HasGetters
             $position = PositionSnapshot::fromValidatedResult($openPositions)->matchingPosition($this);
 
             if (is_array($position) && array_key_exists('notional', $position)) {
-                return $position['notional'];
+                return (string) $position['notional'];
             }
         }
 
-        return 0;
+        return Math::add($notional, '0', 8);
     }
 
     /**

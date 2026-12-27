@@ -32,7 +32,7 @@ final class ApiRequestLog extends BaseModel
         'http_headers_returned' => 'array',
 
         'started_at' => 'datetime',
-        'closed_at' => 'datetime',
+        'completed_at' => 'datetime',
     ];
 
     public function relatable(): MorphTo

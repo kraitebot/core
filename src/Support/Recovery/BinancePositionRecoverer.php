@@ -183,88 +183,29 @@ final class BinancePositionRecoverer extends AbstractPositionRecoverer
         // get included unconditionally; later windowing isolates them.
         $body = $this->filterFillsByPositionSide($body, $direction);
 
-        // **Walk fills newest-first, accumulating signed qty until we
-        // arrive back at the position's current open size.** That set
-        // is exactly the fills that built the open slot we're now
-        // recovering — anything older belongs to PRIOR closed positions
-        // on the same symbol and must not be attributed here.
-        //
-        // Why this works: if the slot is currently SHORT 924, we walk
-        // back through fills (close-fills shrink the imaginary running
-        // size, entry-fills grow it). The boundary is wherever running
-        // size hits 0 working backwards — meaning the position was
-        // opened at that point and everything before is unrelated.
-        $body = $this->windowFillsToCurrentPosition($body, $direction, $positionAmt);
+        // An unknown type falls back to LIMIT: several ladder orders may
+        // exist, but only one MARKET entry. That keeps the recovery going
+        // when the order history does not reach the oldest fills.
+        $orders = $this->ordersFromFills(
+            $body,
+            $this->absQuantity($exchangePosition),
+            ['id' => ['orderId'], 'qty' => ['qty'], 'price' => ['price'], 'time' => ['time']],
+            fn (array $fill): bool => $this->isEntrySide($fill, $direction),
+            fn (string $orderId): string => $this->mapBinanceTypeToLocal($orderTypes[$orderId] ?? 'LIMIT'),
+        );
 
-        // Bucket fills by orderId. One Order row per unique exchange
-        // orderId; quantity is the sum of partial fills. Avg price is
-        // weighted by qty so resulting price reflects what Binance
-        // reports as the order's avg fill price.
-        $byOrder = [];
-        foreach ($body as $fill) {
-            $orderId = (string) ($fill['orderId'] ?? '');
-            if ($orderId === '') {
-                continue;
-            }
-
-            $qty = (string) ($fill['qty'] ?? '0');
-            $price = (string) ($fill['price'] ?? '0');
-            $time = (int) ($fill['time'] ?? 0);
-
-            if (! isset($byOrder[$orderId])) {
-                $byOrder[$orderId] = [
-                    'orderId' => $orderId,
-                    'symbol' => $symbol,
-                    'side' => mb_strtoupper((string) ($fill['side'] ?? '')),
-                    'positionSide' => mb_strtoupper((string) ($fill['positionSide'] ?? '')),
-                    'qty_total' => '0',
-                    'price_qty_sum' => '0',
-                    'time_max' => 0,
-                ];
-            }
-
-            $byOrder[$orderId]['qty_total'] = bcadd($byOrder[$orderId]['qty_total'], $qty, 8);
-            $byOrder[$orderId]['price_qty_sum'] = bcadd(
-                $byOrder[$orderId]['price_qty_sum'],
-                bcmul($price, $qty, 8),
-                8
-            );
-            $byOrder[$orderId]['time_max'] = max($byOrder[$orderId]['time_max'], $time);
-        }
-
-        $orders = [];
-        foreach ($byOrder as $row) {
-            $totalQty = $row['qty_total'];
-            $avgPrice = Math::gt((string) $totalQty, '0')
-                ? bcdiv($row['price_qty_sum'], $totalQty, 8)
-                : '0';
-
-            // Look up the original Binance order type for this orderId.
-            // Fall back to LIMIT — the OrderObserver allows multiple
-            // active LIMITs but caps active MARKETs at one, so an
-            // unknown-type fill defaulting to LIMIT keeps the recovery
-            // moving when allOrders' 7-day window doesn't cover the
-            // older fills. The bot doesn't act differently on FILLED
-            // LIMIT vs FILLED MARKET — both are terminal-state entry
-            // records.
-            $exchangeType = $orderTypes[$row['orderId']] ?? 'LIMIT';
-            $localType = $this->mapBinanceTypeToLocal($exchangeType);
-
-            $orders[] = [
-                'orderId' => $row['orderId'],
-                'symbol' => $row['symbol'],
-                'side' => $row['side'],
-                'positionSide' => $row['positionSide'],
-                'price' => $avgPrice,
-                'origQty' => $totalQty,
-                'executedQty' => $totalQty,
-                'updateTime' => $row['time_max'],
-                '_localType' => $localType,
-                '_localStatus' => 'FILLED',
-            ];
-        }
-
-        return $orders;
+        return array_map(static fn (array $order): array => [
+            'orderId' => $order['orderId'],
+            'symbol' => $symbol,
+            'side' => $order['side'],
+            'positionSide' => mb_strtoupper((string) ($order['first']['positionSide'] ?? '')),
+            'price' => $order['price'],
+            'origQty' => $order['qty'],
+            'executedQty' => $order['qty'],
+            'updateTime' => $order['time'],
+            '_localType' => $order['type'],
+            '_localStatus' => $order['status'],
+        ], $orders);
     }
 
     /**
@@ -383,11 +324,17 @@ final class BinancePositionRecoverer extends AbstractPositionRecoverer
                 $response = RecoveryApiThrottle::call($this->account, fn () => $this->account->withApi()->accountTrades($properties));
                 $body = json_decode((string) $response->getBody(), associative: true);
             } catch (Throwable $e) {
+                $this->orderListingFailed = true;
                 $this->report->warning("userTrades window fetch failed for {$symbol} on account #{$this->account->id}: {$e->getMessage()}");
                 break;
             }
 
-            if (! is_array($body) || $body === []) {
+            if (! is_array($body)) {
+                $this->orderListingFailed = true;
+                break;
+            }
+
+            if ($body === []) {
                 $endTimeMs -= $perWindowMs;
 
                 continue;
@@ -438,33 +385,6 @@ final class BinancePositionRecoverer extends AbstractPositionRecoverer
     }
 
     /**
-     * Resolve the position's open time (millisecond epoch) for use as
-     * a lower bound on history queries. Binance returns this as
-     * `updateTime` on the position-risk row; any sibling timestamp is
-     * accepted as a fallback. Returns null when no timestamp can be
-     * derived — caller proceeds with no time filter.
-     */
-    protected function resolveStartTimeMs(array $exchangePosition): ?int
-    {
-        $candidates = ['updateTime', 'cTime', 'createTime', 'openTime'];
-
-        foreach ($candidates as $key) {
-            $raw = $exchangePosition[$key] ?? null;
-            if ($raw === null || $raw === '') {
-                continue;
-            }
-            $ts = (int) $raw;
-
-            // Binance always uses millisecond epochs on its V1/V3 API,
-            // but a defensive check handles the rare second-epoch case
-            // (older Binance betas, third-party reproxies).
-            return $ts < 9_999_999_999 ? $ts * 1000 : $ts;
-        }
-
-        return null;
-    }
-
-    /**
      * Drop fills that don't belong to this position's slot. In hedge
      * mode the `positionSide` field disambiguates LONG vs SHORT and we
      * keep only fills with a matching side. In one-way mode every fill
@@ -484,63 +404,6 @@ final class BinancePositionRecoverer extends AbstractPositionRecoverer
 
             return $side === $direction;
         }));
-    }
-
-    /**
-     * Walk fills newest-first, accumulating the signed contribution to
-     * the position's open size, and stop when the running total equals
-     * the current `positionAmt`. The fills returned are exactly those
-     * that built the currently-open slot.
-     *
-     * Sign convention (entry vs close):
-     *   - LONG  position: BUY = entry (+qty), SELL = close (-qty)
-     *   - SHORT position: SELL = entry (+qty), BUY  = close (-qty)
-     *
-     * Walking backwards in time, an entry fill subtracts from the
-     * imaginary running size (because going earlier in time, the slot
-     * was smaller before that fill happened); a close fill adds. When
-     * the running size hits 0 walking back, that's the position's
-     * birth — earlier fills are from different (closed) positions.
-     *
-     * The Binance API returns userTrades with newest-first ordering by
-     * default; we sort defensively in case of API shape change.
-     *
-     * @param  array<int, array<string, mixed>>  $fills
-     * @return array<int, array<string, mixed>>
-     */
-    protected function windowFillsToCurrentPosition(array $fills, string $direction, float $positionAmt): array
-    {
-        if ($positionAmt <= 0.0 || $fills === []) {
-            return $fills;
-        }
-
-        // Sort newest-first by `time` to make the walk deterministic
-        // regardless of the API's default ordering.
-        usort($fills, static fn (array $a, array $b): int => (int) ($b['time'] ?? 0) <=> (int) ($a['time'] ?? 0));
-
-        $entrySide = $direction === 'SHORT' ? 'SELL' : 'BUY';
-        $running = $positionAmt;
-        $epsilon = 1e-9;
-        $kept = [];
-
-        foreach ($fills as $fill) {
-            if ($running <= $epsilon) {
-                break;
-            }
-
-            $kept[] = $fill;
-
-            $qty = (float) ($fill['qty'] ?? 0);
-            $side = mb_strtoupper((string) ($fill['side'] ?? ''));
-
-            // Going backwards in time: entry fill makes the slot
-            // smaller (because before that fill, the slot didn't yet
-            // include this qty); close fill makes it bigger (because
-            // before the close, that qty was still part of the slot).
-            $running += $side === $entrySide ? -$qty : +$qty;
-        }
-
-        return array_values($kept);
     }
 
     /**
@@ -592,12 +455,7 @@ final class BinancePositionRecoverer extends AbstractPositionRecoverer
             ?? $exchangeOrder['executedQty']
             ?? '0');
 
-        $openedAt = $exchangeOrder['updateTime'] ?? $exchangeOrder['time'] ?? null;
-        if ($openedAt) {
-            $secs = (int) $openedAt;
-            $secs = $secs > 9_999_999_999 ? intdiv($secs, 1000) : $secs;
-            $openedAt = date('Y-m-d H:i:s', $secs);
-        }
+        $openedAt = self::exchangeTime($exchangeOrder['updateTime'] ?? $exchangeOrder['time'] ?? null);
 
         $filledAt = $isFilled ? $openedAt : null;
 
@@ -642,12 +500,15 @@ final class BinancePositionRecoverer extends AbstractPositionRecoverer
             $response = RecoveryApiThrottle::call($this->account, fn () => $this->account->withApi()->getCurrentOpenOrders($properties));
             $body = json_decode((string) $response->getBody(), associative: true);
         } catch (Throwable $e) {
+            $this->orderListingFailed = true;
             $this->report->warning("getCurrentOpenOrders failed for {$symbol} on account #{$this->account->id}: {$e->getMessage()}");
 
             return [];
         }
 
         if (! is_array($body)) {
+            $this->orderListingFailed = true;
+
             return [];
         }
 
@@ -678,14 +539,21 @@ final class BinancePositionRecoverer extends AbstractPositionRecoverer
             $response = RecoveryApiThrottle::call($this->account, fn () => $this->account->withApi()->getAlgoOpenOrders($properties));
             $body = json_decode((string) $response->getBody(), associative: true);
         } catch (Throwable $e) {
+            $this->orderListingFailed = true;
             $this->report->warning("getAlgoOpenOrders failed for {$symbol} on account #{$this->account->id}: {$e->getMessage()}");
+
+            return [];
+        }
+
+        if (! is_array($body)) {
+            $this->orderListingFailed = true;
 
             return [];
         }
 
         // Binance's algo endpoint wraps results under `orders` in some
         // responses and returns a bare array in others — handle both.
-        $list = is_array($body['orders'] ?? null) ? $body['orders'] : (is_array($body) ? $body : []);
+        $list = is_array($body['orders'] ?? null) ? $body['orders'] : $body;
 
         return array_map(static function (array $o): array {
             $o['_isAlgo'] = true;

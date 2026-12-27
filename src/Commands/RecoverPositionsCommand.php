@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Kraite\Core\Commands;
 
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\File;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Str;
 use Kraite\Core\Jobs\Recovery\RecoverAccountPositionsJob;
@@ -12,6 +13,7 @@ use Kraite\Core\Models\Account;
 use Kraite\Core\Models\Kraite;
 use Kraite\Core\Models\Order;
 use Kraite\Core\Models\Position;
+use Kraite\Core\Support\Health\Remediation\TradingCooldown;
 use Kraite\Core\Support\NotificationService;
 use Kraite\Core\Support\Recovery\AccountRecoveryRunner;
 use Kraite\Core\Support\Recovery\RecoveryOpeningOrderCanceller;
@@ -19,6 +21,7 @@ use Kraite\Core\Support\Recovery\RecoveryReport;
 use StepDispatcher\Models\Step;
 use StepDispatcher\States\Cancelled;
 use StepDispatcher\States\Failed;
+use StepDispatcher\States\Skipped;
 use StepDispatcher\States\Stopped;
 use StepDispatcher\Support\BaseCommand;
 use StepDispatcher\Support\StepDispatcher;
@@ -100,53 +103,58 @@ final class RecoverPositionsCommand extends BaseCommand
 
         $this->printHeader($accounts->count(), $accountId, $tokenFilter, $dryRun, $override, $inline);
 
-        // Capture pre-run trading flag so we can restore it, and dump
-        // positions + orders BEFORE any writes so a botched recovery has a
-        // known restore point. Both modes freeze opening the same way; only
-        // the execution (inline vs fleet fan-out) differs below.
-        $tradingWasOn = $this->freezeTrading();
-        $snapshotPath = $dryRun ? null : $this->snapshotDatabase($report);
+        // Turn openings off (allow_opening_positions=false) for the whole
+        // run, and dump positions + orders BEFORE any writes so a botched
+        // recovery has a known restore point. Both modes freeze opening the
+        // same way; only the execution (inline vs fleet fan-out) differs.
+        $cooldown = app(TradingCooldown::class);
+        $froze = $cooldown->freezeForRecovery();
+        $mayRestore = true;
 
-        // Snapshot is the only restore point a botched destructive
-        // override can fall back on. Refuse to proceed with --override
-        // when the snapshot failed unless the operator explicitly opts
-        // in via --allow-snapshot-failure.
-        if ($override && ! $dryRun && $snapshotPath === null && ! (bool) $this->option('allow-snapshot-failure')) {
-            $this->error('--override aborted: pre-run mysqldump snapshot failed and no restore point exists. Re-run with --allow-snapshot-failure if you have an alternative recovery plan.');
-            $this->restoreTrading($tradingWasOn);
+        try {
+            $snapshotPath = $dryRun ? null : $this->snapshotDatabase($report);
 
-            return self::FAILURE;
-        }
+            // Snapshot is the only restore point a botched destructive
+            // override can fall back on. Refuse to proceed with --override
+            // when the snapshot failed unless the operator explicitly opts
+            // in via --allow-snapshot-failure.
+            if ($override && ! $dryRun && $snapshotPath === null && ! (bool) $this->option('allow-snapshot-failure')) {
+                $this->error('--override aborted: pre-run mysqldump snapshot failed and no restore point exists. Re-run with --allow-snapshot-failure if you have an alternative recovery plan.');
 
-        if ($inline) {
-            $result = $this->runInline($accounts, $tokenFilter, $override, $dryRun, $report);
+                return self::FAILURE;
+            }
+
+            // From here on accounts are being rewritten. Openings come back
+            // only when every rebuild settled; a preview changes nothing.
+            $mayRestore = $dryRun;
+
+            $result = $inline
+                ? $this->runInline($accounts, $tokenFilter, $override, $dryRun, $report)
+                : $this->runFanOut($accounts, $tokenFilter, $override, $report);
 
             $this->renderReport($report);
-            $this->restoreTrading($tradingWasOn);
+
+            if (! $dryRun && $result === self::SUCCESS && ($report->accountsFailed > 0 || $report->positionsFailed > 0)) {
+                $result = self::FAILURE;
+            }
 
             if ($result === self::SUCCESS && ! $dryRun) {
+                $mayRestore = true;
                 $this->notifyCompletion($report, $snapshotPath);
             }
 
             return $result;
+        } finally {
+            if ($froze && ! $mayRestore) {
+                // Recovery did not fully settle — leave trading frozen (a safe
+                // state: no new opens) rather than restore over half-recovered
+                // accounts. Fan-out jobs may keep running on the fleet.
+                $cooldown->keepFrozenAfterRecovery();
+                $this->warn('Recovery did not fully settle — trading stays frozen (allow_opening_positions=false). Accounts may still be recovering on the fleet. Re-run to resume, or warm up to lift the freeze once verified.');
+            } elseif ($froze && ! $cooldown->releaseFromRecovery()) {
+                $this->warn('Another halt started during the recovery — trading stays frozen (allow_opening_positions=false).');
+            }
         }
-
-        // Fleet fan-out.
-        $result = $this->runFanOut($accounts, $tokenFilter, $override, $report);
-
-        $this->renderReport($report);
-
-        if ($result === self::SUCCESS) {
-            $this->restoreTrading($tradingWasOn);
-            $this->notifyCompletion($report, $snapshotPath);
-        } else {
-            // Recovery did not fully settle — leave trading frozen (a safe
-            // state: no new opens) rather than restore over half-recovered
-            // accounts. The per-account jobs keep running on the fleet.
-            $this->warn('Recovery did not fully settle — trading stays frozen (allow_opening_positions=false). Accounts may still be recovering on the fleet. Re-run to resume, or warm up to lift the freeze once verified.');
-        }
-
-        return $result;
     }
 
     /**
@@ -345,6 +353,7 @@ final class RecoverPositionsCommand extends BaseCommand
         $this->line(sprintf(' Positions created:   %d', $report->positionsCreated));
         $this->line(sprintf(' Positions updated:   %d', $report->positionsUpdated));
         $this->line(sprintf(' Positions skipped:   %d', $report->positionsSkipped));
+        $this->line(sprintf(' Positions failed:    %d', $report->positionsFailed));
         $this->line(sprintf(' Orders created:      %d', $report->ordersCreated));
         $this->line(sprintf(' Orders skipped:      %d (already present)', $report->ordersSkipped));
         $this->line('======================================================================');
@@ -363,106 +372,38 @@ final class RecoverPositionsCommand extends BaseCommand
     // =====================================================================
 
     /**
-     * Flip `kraite.allow_opening_positions` to false for the duration
-     * of the recovery. Returns the pre-run value so
-     * {@see restoreTrading()} can put it back exactly. Flipping the
-     * flag (rather than relying on the dispatcher freeze alone)
-     * means even if the dispatcher restarts mid-run, the
-     * PreparePositionsOpeningJob's gate refuses to ladder new
-     * positions onto a half-recovered DB.
-     */
-    protected function freezeTrading(): bool
-    {
-        $engine = Kraite::find(1);
-
-        if (! $engine) {
-            return false;
-        }
-
-        $previousValue = (bool) $engine->allow_opening_positions;
-        $engine->update(['allow_opening_positions' => false]);
-
-        return $previousValue;
-    }
-
-    /**
-     * Restore the pre-run value of `kraite.allow_opening_positions`,
-     * but ONLY if the current value still matches the freeze recovery
-     * applied (false). If another component flipped the flag during
-     * recovery — e.g. a structure-broken halt from CheckDriftsCommand,
-     * an operator manually pausing opens, a separate safety circuit —
-     * the current value is no longer false, which proves recovery is
-     * not the owner of this state any more. Restoring would silently
-     * undo the newer safety halt.
-     *
-     * Idempotent: calling twice with the same value is a no-op.
-     */
-    protected function restoreTrading(bool $previousValue): void
-    {
-        $engine = Kraite::find(1);
-
-        if (! $engine) {
-            return;
-        }
-
-        // If the flag is no longer in the "frozen" state recovery set,
-        // someone else changed it — don't clobber. The newer change
-        // wins; an operator can re-warmup explicitly.
-        if ((bool) $engine->allow_opening_positions !== false) {
-            return;
-        }
-
-        if ((bool) $engine->allow_opening_positions === $previousValue) {
-            return;
-        }
-
-        $engine->update(['allow_opening_positions' => $previousValue]);
-    }
-
-    /**
-     * Pre-recovery DB snapshot. Dumps positions + orders to
-     * `/tmp/kraite-recovery-{ts}.sql` so a botched recovery has a
-     * known restore point. Mysql dump uses the kraite credentials
-     * from `~/.credentials` (mirrors how every other on-host script
-     * reads them). Failure here is logged + swallowed — a missing
-     * snapshot must NOT abort the recovery (the recovery itself is
-     * the more critical operation).
+     * Pre-recovery DB snapshot. Dumps positions + orders into the private
+     * folder of the application so a botched recovery has a known restore
+     * point. Failure here is reported, not thrown: the recovery itself is
+     * the more critical operation.
      *
      * Returns the absolute path to the snapshot file, or null on
      * failure.
      */
     protected function snapshotDatabase(RecoveryReport $report): ?string
     {
-        $timestamp = now()->format('Ymd_His');
-        $path = "/tmp/kraite-recovery-{$timestamp}.sql";
+        $path = $this->snapshotPath();
+        $exitCode = 1;
+        $output = [];
+        $previousPwd = getenv('MYSQL_PWD');
+        $previousMask = umask(0077);
 
-        $database = config('database.connections.mysql.database');
-        $username = config('database.connections.mysql.username');
-        $password = config('database.connections.mysql.password');
-        $host = config('database.connections.mysql.host', '127.0.0.1');
-
-        // Pass the password via MYSQL_PWD instead of `-p<pass>` on the
+        // Pass the password via MYSQL_PWD instead of an option on the
         // command line. The inline form leaks the credential through
         // /proc/<pid>/cmdline + `ps auxf` while the dump is running —
         // a real exposure on shared hosts. MYSQL_PWD survives only in
         // the child process's environment and is never serialised to
         // the process listing.
-        $command = sprintf(
-            'mysqldump --single-transaction --quick -h %s -u %s %s positions orders > %s 2>/dev/null',
-            escapeshellarg((string) $host),
-            escapeshellarg((string) $username),
-            escapeshellarg((string) $database),
-            escapeshellarg($path),
-        );
-
-        $exitCode = 0;
-        $output = [];
-        $previousPwd = getenv('MYSQL_PWD');
-        putenv('MYSQL_PWD='.((string) $password));
+        putenv('MYSQL_PWD='.((string) config('database.connections.mysql.password')));
 
         try {
-            @exec($command, $output, $exitCode);
+            File::ensureDirectoryExists(dirname($path), 0700);
+            exec($this->snapshotCommand($path), $output, $exitCode);
+        } catch (Throwable $exception) {
+            $output[] = $exception->getMessage();
         } finally {
+            umask($previousMask);
+
             // Restore previous MYSQL_PWD to avoid leaking the credential
             // into anything else this PHP process might exec later.
             if ($previousPwd === false) {
@@ -473,16 +414,36 @@ final class RecoverPositionsCommand extends BaseCommand
         }
 
         if ($exitCode !== 0 || ! is_file($path) || filesize($path) === 0) {
-            $report->warning("Pre-recovery snapshot failed (exit={$exitCode}); proceeding without it");
-            $report->line('  ⚠ Snapshot failed; proceeding without it');
+            $reason = Str::limit(implode(' ', $output), 300);
+            $report->warning("Pre-recovery snapshot failed (exit={$exitCode}): {$reason}");
+            $report->line('  ⚠ Snapshot failed — recovery proceeding without a restore point');
 
             return null;
         }
 
         $sizeMib = number_format(filesize($path) / (1024 ** 2), 2);
         $report->line(" Snapshot:          {$path} ({$sizeMib} MiB)");
+        $report->line('                    Holds all positions and orders. Delete it once the recovery is verified.');
 
         return $path;
+    }
+
+    private function snapshotPath(): string
+    {
+        return storage_path('app/private/recovery/kraite-recovery-'.now()->format('Ymd_His').'.sql');
+    }
+
+    private function snapshotCommand(string $path): string
+    {
+        // The error text goes to the output of the command, the dump to the file.
+        return sprintf(
+            'mysqldump --single-transaction --quick -h %s -P %s -u %s %s positions orders 2>&1 > %s',
+            escapeshellarg((string) config('database.connections.mysql.host', '127.0.0.1')),
+            escapeshellarg((string) config('database.connections.mysql.port', '3306')),
+            escapeshellarg((string) config('database.connections.mysql.username')),
+            escapeshellarg((string) config('database.connections.mysql.database')),
+            escapeshellarg($path),
+        );
     }
 
     /**
@@ -589,7 +550,7 @@ final class RecoverPositionsCommand extends BaseCommand
     private function runFanOut($accounts, ?string $tokenFilter, bool $override, RecoveryReport $report): int
     {
         // Wrap the whole fan-out so nothing escapes into handle() uncaught.
-        // An uncaught throw here would skip restoreTrading() and leave the
+        // An uncaught throw here would skip the report and leave the
         // fleet frozen (allow_opening_positions=false) with no report and no
         // notification — silently, until the operator noticed. Catching it
         // keeps trading frozen *deliberately* (the safe state) while still
@@ -736,6 +697,9 @@ final class RecoverPositionsCommand extends BaseCommand
             $result = $this->decodeStepResult($step);
 
             if ($result === null) {
+                // A skipped job ends on purpose without a result; a completed
+                // one always reports.
+                $failures += $step->state instanceof Skipped ? 0 : 1;
                 $report->accountsSkipped++;
                 $report->warning("Account #{$step->relatable_id}: recovery job returned no result payload.");
 
@@ -747,11 +711,18 @@ final class RecoverPositionsCommand extends BaseCommand
             $report->positionsCreated += (int) ($result['positions_created'] ?? 0);
             $report->positionsUpdated += (int) ($result['positions_updated'] ?? 0);
             $report->positionsSkipped += (int) ($result['positions_skipped'] ?? 0);
+            $report->accountsFailed += (int) ($result['accounts_failed'] ?? 0);
+            $report->positionsFailed += (int) ($result['positions_failed'] ?? 0);
             $report->ordersCreated += (int) ($result['orders_created'] ?? 0);
             $report->ordersSkipped += (int) ($result['orders_skipped'] ?? 0);
 
             foreach ((array) ($result['warnings'] ?? []) as $warning) {
                 $report->warning((string) $warning);
+            }
+
+            // The job itself completed, but the account is only partly rebuilt.
+            if ((int) ($result['accounts_failed'] ?? 0) + (int) ($result['positions_failed'] ?? 0) > 0) {
+                $failures++;
             }
         }
 

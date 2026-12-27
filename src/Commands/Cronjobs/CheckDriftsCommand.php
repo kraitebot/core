@@ -8,9 +8,10 @@ use Illuminate\Database\Eloquent\Collection as EloquentCollection;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\Log;
 use Kraite\Core\Jobs\Atomic\Order\RecreateCancelledOrderJob;
+use Kraite\Core\Jobs\Lifecycles\Order\Bitget\PrepareOrderCorrectionJob as BitgetPrepareOrderCorrectionJob;
+use Kraite\Core\Jobs\Lifecycles\Order\PrepareOrderCorrectionJob;
 use Kraite\Core\Jobs\Lifecycles\Position\PreparePositionReplacementJob;
 use Kraite\Core\Models\Account;
-use Kraite\Core\Models\ApiRequestLog;
 use Kraite\Core\Models\Kraite;
 use Kraite\Core\Models\Order;
 use Kraite\Core\Models\Position;
@@ -18,6 +19,7 @@ use Kraite\Core\Support\Drift\DriftChecker;
 use Kraite\Core\Support\Drift\OrderDriftReport;
 use Kraite\Core\Support\Drift\PositionDriftReport;
 use Kraite\Core\Support\Health\CallbackHealthCheck;
+use Kraite\Core\Support\Health\ExchangeErrorStorm;
 use Kraite\Core\Support\Health\HealthCheckRunner;
 use Kraite\Core\Support\Health\Remediation\TradingCooldown;
 use Kraite\Core\Support\Health\Remediation\WapRemediator;
@@ -136,24 +138,6 @@ final class CheckDriftsCommand extends BaseCommand
         PositionDriftReport::STATUS_DB_ONLY,
     ];
 
-    /**
-     * The already-flat close-rejection family. These answers to a close
-     * order mean "there was nothing left to close" — routine when a
-     * take-profit fills moments before our close path runs. They are
-     * self-inflicted and benign, and on 2026-07-27/28 they alone
-     * manufactured two exchange_error_storm trips (15-16 rejections in
-     * 20 minutes during TP-fill bursts), each parking new openings until
-     * an operator cleared the latch. They must never feed the storm
-     * counter; genuine exchange degradation still does.
-     *
-     * @var list<string>
-     */
-    private const BENIGN_ALREADY_FLAT_SIGNATURES = [
-        'ReduceOnly Order is rejected',
-        'No position to close',
-        'No position available to close',
-    ];
-
     protected $signature = 'kraite:cron-check-drifts
                             {--account_id= : Limit the audit to a single account}
                             {--skip-structure-audit : Skip the active-position structural integrity scope (drift + orphan scopes still run)}
@@ -168,6 +152,7 @@ final class CheckDriftsCommand extends BaseCommand
         private readonly HealthCheckRunner $healthCheckRunner,
         private readonly WapRemediator $wapRemediator,
         private readonly TradingCooldown $tradingCooldown,
+        private readonly ExchangeErrorStorm $exchangeErrorStorm,
     ) {
         parent::__construct();
     }
@@ -243,7 +228,9 @@ final class CheckDriftsCommand extends BaseCommand
         // detectors again, so anything genuinely still wrong re-trips on
         // the same tick. Every other trigger keeps the manual contract.
         if ($this->isCooled()) {
-            $this->maybeReleaseErrorStormCooldown();
+            if ($this->exchangeErrorStorm->releaseWhenClean()) {
+                $this->verboseComment('  Cooldown auto-released — exchange ledger clean for the full recovery window.');
+            }
 
             if ($this->isCooled()) {
                 $this->verboseInfo('Cooling detectors skipped — already cooled (incident open, awaiting operator).');
@@ -279,44 +266,12 @@ final class CheckDriftsCommand extends BaseCommand
     }
 
     /**
-     * Count exchange-facing API failures persisted within the guard window.
-     * HTTP failures carry a 4xx/5xx response code. Vendor failures returned
-     * inside HTTP 200 responses are recorded through error_message.
-     * Already-flat close rejections are excluded — see
-     * BENIGN_ALREADY_FLAT_SIGNATURES.
+     * Exchange-facing API failures since the given time, or null when the
+     * history could not be read.
      */
-    public function countRecentExchangeApiErrors(Carbon $since): int
+    public function countRecentExchangeApiErrors(Carbon $since): ?int
     {
-        try {
-            return ApiRequestLog::query()
-                ->where('created_at', '>', $since)
-                ->whereHas('apiSystem', fn ($query) => $query->where('is_exchange', true))
-                ->where(function ($query): void {
-                    $query
-                        ->where('http_response_code', '>=', 400)
-                        ->orWhereNotNull('error_message');
-                })
-                ->where(function ($query): void {
-                    foreach (self::BENIGN_ALREADY_FLAT_SIGNATURES as $signature) {
-                        $query
-                            ->where(function ($row) use ($signature): void {
-                                $row->whereNull('response')
-                                    ->orWhere('response', 'not like', "%{$signature}%");
-                            })
-                            ->where(function ($row) use ($signature): void {
-                                $row->whereNull('error_message')
-                                    ->orWhere('error_message', 'not like', "%{$signature}%");
-                            });
-                    }
-                })
-                ->count();
-        } catch (Throwable $e) {
-            Log::warning('[monitor-guard] exchange API error count failed; treating as 0', [
-                'message' => $e->getMessage(),
-            ]);
-
-            return 0;
-        }
+        return $this->exchangeErrorStorm->recentErrors($since);
     }
 
     /**
@@ -1057,7 +1012,7 @@ final class CheckDriftsCommand extends BaseCommand
         $exchangeErrorThreshold = (int) config('kraite.guard.exchange_error_log_threshold', 15);
         $exchangeErrors = $this->countRecentExchangeApiErrors($since);
 
-        if ($exchangeErrors >= $exchangeErrorThreshold) {
+        if ($exchangeErrors !== null && $exchangeErrors >= $exchangeErrorThreshold) {
             $this->enterCooldown('exchange_error_storm', [
                 'exchange_errors' => $exchangeErrors,
                 'threshold' => $exchangeErrorThreshold,
@@ -1080,6 +1035,10 @@ final class CheckDriftsCommand extends BaseCommand
             ->isNotEmpty();
     }
 
+    /**
+     * True while a workflow cancels and recreates an order of the position:
+     * the order is missing on purpose until the workflow ends.
+     */
     private function replacementIsInProgress(Position $position): bool
     {
         return (bool) Steps::usingPrefix(
@@ -1087,6 +1046,8 @@ final class CheckDriftsCommand extends BaseCommand
             fn (): bool => Step::hasLiveWorkflow($position, [
                 PreparePositionReplacementJob::class,
                 RecreateCancelledOrderJob::class,
+                PrepareOrderCorrectionJob::class,
+                BitgetPrepareOrderCorrectionJob::class,
             ]),
         );
     }
@@ -1153,43 +1114,6 @@ final class CheckDriftsCommand extends BaseCommand
     {
         if ($this->tradingCooldown->enter($reason, $evidence)) {
             $this->verboseComment("  Cooldown entered ({$reason}) — allow_opening_positions=false (global open halt).");
-        }
-    }
-
-    /**
-     * Auto-recovery for the guard's OWN exchange_error_storm latch.
-     * Scoped strictly: the latch must be active AND the open incident on
-     * file must carry the storm trigger — a latch set by hand, or by any
-     * other trigger, stays manual. Releases only once the exchange
-     * ledger has been completely clean (by the same storm counter, so
-     * benign already-flat rejections don't hold recovery hostage) for
-     * the full recovery window. 2026-07-27/28: two storm latches parked
-     * openings for hours after the errors had stopped, waiting for a
-     * human — recovery is now symmetric with the trip.
-     */
-    private function maybeReleaseErrorStormCooldown(): void
-    {
-        if (! $this->tradingCooldown->isActive()) {
-            return;
-        }
-
-        if ($this->tradingCooldown->activeIncidentTrigger() !== 'exchange_error_storm') {
-            return;
-        }
-
-        $recoveryMinutes = (int) config('kraite.guard.exchange_error_recovery_minutes', 30);
-        $recentErrors = $this->countRecentExchangeApiErrors(Carbon::now()->subMinutes($recoveryMinutes));
-
-        if ($recentErrors > 0) {
-            return;
-        }
-
-        $released = $this->tradingCooldown->release('exchange_error_storm_cleared', [
-            'clean_minutes' => $recoveryMinutes,
-        ]);
-
-        if ($released) {
-            $this->verboseComment('  Cooldown auto-released — exchange ledger clean for the full recovery window.');
         }
     }
 

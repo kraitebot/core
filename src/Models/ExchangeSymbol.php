@@ -171,11 +171,6 @@ final class ExchangeSymbol extends BaseModel
         return $this->hasMany(Candle::class);
     }
 
-    public function leverageBrackets(): HasMany
-    {
-        return $this->hasMany(LeverageBracket::class);
-    }
-
     public function apiRequestLogs(): MorphMany
     {
         return $this->morphMany(ApiRequestLog::class, 'relatable');
@@ -246,10 +241,10 @@ final class ExchangeSymbol extends BaseModel
     /**
      * Read mark_price from the sidecar table when present; fall
      * back to the legacy column on `exchange_symbols` otherwise.
-     * Both are normalised to the sidecar's 8-decimal precision so
-     * consumers get a consistent format regardless of which side
-     * served the read (the legacy column on the parent table is
-     * decimal(36,18), the sidecar is decimal(20,8)). Once the
+     * Both are normalised to the same shape so consumers get a
+     * consistent format regardless of which side served the read
+     * (the legacy column on the parent table is decimal(36,18), the
+     * sidecar is decimal(20,8)). Once the
      * cutover-soak migration drops the legacy column, the
      * fallback is removed in a follow-up commit and this
      * accessor reads only from the relation.
@@ -259,10 +254,10 @@ final class ExchangeSymbol extends BaseModel
         $sidecar = $this->priceRow;
 
         if ($sidecar !== null && $sidecar->mark_price !== null) {
-            return self::normalisePriceString((string) $sidecar->mark_price);
+            return ExchangeSymbolPrice::normalisePrice((string) $sidecar->mark_price);
         }
 
-        return $value !== null ? self::normalisePriceString((string) $value) : null;
+        return $value !== null ? ExchangeSymbolPrice::normalisePrice((string) $value) : null;
     }
 
     /**
@@ -293,22 +288,5 @@ final class ExchangeSymbol extends BaseModel
     protected static function newFactory(): ExchangeSymbolFactory
     {
         return ExchangeSymbolFactory::new();
-    }
-
-    /**
-     * Normalise a decimal price string to the sidecar's 8-decimal
-     * representation. The legacy `exchange_symbols.mark_price`
-     * column is decimal(36,18); reads through that path return
-     * an over-padded string ("7.770000000000000000") that doesn't
-     * match the sidecar's 8-decimal format. Trim back to the
-     * canonical 8-decimal so consumers get one shape.
-     */
-    private static function normalisePriceString(string $value): string
-    {
-        if (! is_numeric($value)) {
-            return $value;
-        }
-
-        return number_format((float) $value, 8, '.', '');
     }
 }

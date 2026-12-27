@@ -10,6 +10,8 @@ use Kraite\Core\Jobs\Lifecycles\Account\TestExchangeConnectivityStep;
 use Kraite\Core\Models\Account;
 use Kraite\Core\Models\ApiSystem;
 use Kraite\Core\Models\ForbiddenHostname;
+use Kraite\Core\Models\Order;
+use Kraite\Core\Models\Position;
 use Kraite\Core\Models\Server;
 use StepDispatcher\Exceptions\NoCleanWorkerException;
 use StepDispatcher\Models\Step;
@@ -30,6 +32,10 @@ use StepDispatcher\Models\Step;
  * `account.is_active=0`, dispatches the `account_all_workers_blacklisted`
  * notification to the account owner) and throws `NoCleanWorkerException`,
  * which step-dispatcher's outer try/catch translates into a Failed step.
+ *
+ * Position and order steps reach their account through the position. They are
+ * steered away from banned workers, but never fire the cascade and are never
+ * vetoed: a close or a protection order must still be attempted.
  *
  * Pure (no-account) steps — orchestrators like `DispatchAccountBalancesJob`
  * — skip the ban filter and route to any eligible worker for the logical
@@ -53,7 +59,26 @@ final class StepRouter
     ];
 
     /**
-     * Hook entry point registered with step-dispatcher.
+     * Queue to push a step onto. Workers subscribe to per-hostname queues
+     * only, so "no opinion" on a known logical queue still needs a physical
+     * queue. The worker waits out a temporary ban before it calls the exchange.
+     */
+    public function queueForDispatch(Step $step): ?string
+    {
+        $resolved = $this->resolveQueueName($step);
+
+        if ($resolved !== null) {
+            return $resolved;
+        }
+
+        $logical = $this->extractLogicalQueue($step);
+        $candidates = $this->candidatesFor($logical);
+
+        return $candidates === [] ? null : $this->buildPhysicalQueue($logical, $this->pickRandom($candidates));
+    }
+
+    /**
+     * Resolve the physical queue, or null when the router has no opinion.
      *
      * Contract per step-dispatcher v1.13.0:
      *   - returns `string` → step-dispatcher overrides `step.queue` and pushes there
@@ -81,8 +106,15 @@ final class StepRouter
         $accountId = $this->extractAccountId($step);
 
         if ($accountId === null) {
+            $positionAccountId = $this->extractPositionAccountId($step);
+
+            if ($positionAccountId !== null) {
+                $candidates = $this->preferCleanCandidates($candidates, $positionAccountId);
+            }
+
             // Orchestrator / no-account step. Ban filtering is moot —
-            // any eligible worker can take it.
+            // any eligible worker can take it. Position and order steps
+            // arrive here with the banned workers already removed.
             return $this->buildPhysicalQueue($logical, $this->pickRandom($candidates));
         }
 
@@ -383,6 +415,58 @@ final class StepRouter
         }
 
         return null;
+    }
+
+    /**
+     * Account behind a step that carries only a position or an order.
+     */
+    private function extractPositionAccountId(Step $step): ?int
+    {
+        $args = is_array($step->arguments) ? $step->arguments : [];
+        $positionId = $args['positionId'] ?? null;
+        $orderId = $args['orderId'] ?? null;
+
+        if ($positionId === null && $step->relatable_type === Position::class) {
+            $positionId = $step->relatable_id;
+        }
+
+        if ($orderId === null && $step->relatable_type === Order::class) {
+            $orderId = $step->relatable_id;
+        }
+
+        if (! is_numeric($positionId) && is_numeric($orderId)) {
+            $positionId = Order::query()->whereKey((int) $orderId)->value('position_id');
+        }
+
+        if (! is_numeric($positionId)) {
+            return null;
+        }
+
+        $accountId = Position::query()->whereKey((int) $positionId)->value('account_id');
+
+        return $accountId === null ? null : (int) $accountId;
+    }
+
+    /**
+     * Drop banned workers, or keep every candidate when none is clean.
+     *
+     * @param  array<int, string>  $candidates
+     * @return array<int, string>
+     */
+    private function preferCleanCandidates(array $candidates, int $accountId): array
+    {
+        $apiSystemId = Account::query()->whereKey($accountId)->value('api_system_id');
+
+        if ($apiSystemId === null) {
+            return $candidates;
+        }
+
+        $clean = $this->filterCleanCandidates(
+            $candidates,
+            $this->rotationBannedIps($this->loadActiveBans((int) $apiSystemId, $accountId)),
+        );
+
+        return $clean === [] ? $candidates : $clean;
     }
 
     /**

@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Kraite\Core\Trading\Exchange;
 
 use GuzzleHttp\Psr7\Response;
+use Illuminate\Support\Facades\Log;
 use Kraite\Core\Models\Order;
 use Kraite\Core\Models\Position;
 use Kraite\Core\Support\ApiDataMappers\Bitget\BitgetProductContext;
@@ -100,6 +101,9 @@ final class PositionExchangeOperations
      *
      * Include partial executions even after their remainder is cancelled.
      * Fully filled legacy rows retain their existing quantity fallback.
+     * Quantity that already left through a partial exit is not closed again.
+     * When the ledger says that everything has left, the full entry size is
+     * still attempted, because the exchange decides whether the side is flat.
      *
      * `position_side` is always set from `direction`. The Binance/Bybit/
      * Kucoin place-order mappers branch on `account->isHedgeMode()` and
@@ -110,14 +114,12 @@ final class PositionExchangeOperations
      */
     public function buildCloseOrderAttributes(): ?array
     {
-        $filledQuantity = $this->position->orders()
-            ->whereIn('type', ['MARKET', 'LIMIT'])
-            ->get(['id', 'status', 'quantity', 'filled_quantity'])
-            ->reduce(static fn (string $total, Order $order): string => Math::add(
-                $total,
-                $order->filled_quantity ?? ($order->status === 'FILLED' ? ($order->quantity ?? '0') : '0'),
-                8,
-            ), '0.00000000');
+        $remaining = $this->position->executedQuantity(lessExits: true);
+        $filledQuantity = Math::add(
+            Math::gt($remaining, '0', 8) ? $remaining : $this->position->executedQuantity(),
+            '0',
+            8,
+        );
 
         if (! Math::gt($filledQuantity, '0')) {
             return null;
@@ -166,6 +168,23 @@ final class PositionExchangeOperations
             ->where('status', '!=', 'FILLED')
             ->whereNotNull('exchange_order_id')->get() as $entryOrder) {
             $entryOrder->refreshFilledQuantity();
+        }
+
+        // A missing exit execution must never block an emergency close. The
+        // recorded exit quantity is used when the exchange cannot be read.
+        foreach ($this->position->orders()
+            ->whereIn('type', ['PROFIT-LIMIT', 'PROFIT-MARKET'])
+            ->where('status', '!=', 'FILLED')
+            ->whereNotNull('exchange_order_id')->get() as $exitOrder) {
+            try {
+                $exitOrder->refreshFilledQuantity();
+            } catch (Throwable $e) {
+                Log::channel('jobs')->warning('[POSITION-CLOSE] Exit execution unavailable, using the recorded quantity', [
+                    'position_id' => $this->position->id,
+                    'order_id' => $exitOrder->id,
+                    'error' => $e::class,
+                ]);
+            }
         }
 
         $attributes = $this->buildCloseOrderAttributes();

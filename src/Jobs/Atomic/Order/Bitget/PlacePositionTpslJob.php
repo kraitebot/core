@@ -8,11 +8,11 @@ use GuzzleHttp\Psr7\Response;
 use Illuminate\Support\Facades\DB;
 use Kraite\Core\Abstracts\BaseApiableJob;
 use Kraite\Core\Abstracts\BaseExceptionHandler;
+use Kraite\Core\Concerns\BaseApiableJob\ResolvesStopLossInputs;
 use Kraite\Core\Enums\BitgetAccountMode;
 use Kraite\Core\Models\Account;
 use Kraite\Core\Models\Order;
 use Kraite\Core\Models\Position;
-use Kraite\Core\Support\TpSlResolver;
 use Kraite\Core\Trading\Exchange\Exchange;
 use Kraite\Core\Trading\Kraite;
 use RuntimeException;
@@ -39,6 +39,8 @@ use Throwable;
  */
 final class PlacePositionTpslJob extends BaseApiableJob
 {
+    use ResolvesStopLossInputs;
+
     public Position $position;
 
     public ?Order $profitOrder = null;
@@ -121,62 +123,6 @@ final class PlacePositionTpslJob extends BaseApiableJob
         }
 
         return true;
-    }
-
-    /**
-     * Resolve the anchor price for the stop-loss calculation.
-     *
-     *   total_limit_orders === 0  → opening_price (MARKET fill, simple-trade mode)
-     *   total_limit_orders >= 1   → lastLimitOrder()->price (deepest DCA rung)
-     *
-     * Mirrors the Binance PlaceStopLossOrderJob's anchor resolution. Bitget
-     * places TP+SL atomically through `place-pos-tpsl`, so the SL anchor
-     * computed here drives the same shared placement call.
-     */
-    public function resolveAnchorPrice(): ?string
-    {
-        if ((int) $this->position->total_limit_orders === 0) {
-            $opening = $this->position->opening_price;
-
-            if ($opening === null || $opening === '') {
-                return null;
-            }
-
-            return (string) $opening;
-        }
-
-        $lastLimitOrder = $this->position->lastLimitOrder();
-
-        if ($lastLimitOrder === null) {
-            return null;
-        }
-
-        return (string) $lastLimitOrder->price;
-    }
-
-    /**
-     * Resolve the SL percentage. Mirror of the Binance PlaceStopLossOrderJob
-     * fallback — snapshot first, then live resolve through TpSlResolver.
-     * Bitget pairs TP+SL atomically through `place-pos-tpsl`, so the SL
-     * value here drives the same shared placement call.
-     */
-    public function resolveStopLossPercentage(): ?string
-    {
-        $snapshot = $this->position->stop_market_percentage;
-        if ($snapshot !== null && $snapshot !== '') {
-            return (string) $snapshot;
-        }
-
-        $account = $this->position->account;
-        if ($account->stop_market_initial_percentage === null) {
-            return null;
-        }
-
-        return TpSlResolver::resolve(
-            symbolValue: $this->position->exchangeSymbol?->stop_market_percentage,
-            accountOverride: (bool) $account->override_sl,
-            accountValue: (string) $account->stop_market_initial_percentage,
-        );
     }
 
     public function computeApiable()

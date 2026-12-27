@@ -40,7 +40,7 @@ final class ExpoPushGateway
                 ->map(static fn (AppPushDevice $device): array => [
                     ...$message,
                     'to' => $device->expo_push_token,
-                    'badge' => $device->incrementUnreadCount(),
+                    'badge' => (int) $device->newQuery()->whereKey($device->getKey())->value('unread_count') + 1,
                 ])
                 ->values()
                 ->all();
@@ -66,14 +66,26 @@ final class ExpoPushGateway
                     $device->update(['disabled_at' => now()]);
                 }
 
+                $status = is_string($ticket['status'] ?? null) ? $ticket['status'] : 'error';
+                if ($status === 'ok') {
+                    $device->incrementUnreadCount();
+                }
+
                 $tickets[] = [
                     'device_id' => $device->id,
-                    'status' => is_string($ticket['status'] ?? null) ? $ticket['status'] : 'error',
+                    'status' => $status,
                     'id' => is_string($ticket['id'] ?? null) ? $ticket['id'] : null,
                     'error' => is_string($error) ? $error : null,
                     'message' => is_string($ticket['message'] ?? null) ? $ticket['message'] : null,
                 ];
             }
+        }
+
+        $accepted = array_filter($tickets, static fn (array $ticket): bool => $ticket['status'] === 'ok');
+        if ($accepted === []) {
+            $reasons = array_unique(array_map(static fn (array $ticket): string => $ticket['error'] ?? 'unknown', $tickets));
+
+            throw new RuntimeException('Expo accepted the push for no device: '.implode(', ', $reasons));
         }
 
         return [

@@ -176,6 +176,7 @@ final class KucoinThrottler extends BaseApiThrottler
             'window_seconds' => config('kraite.throttlers.kucoin.window_seconds', 3),
             'min_delay_between_requests_ms' => config('kraite.throttlers.kucoin.min_delay_ms', 100),
             'safety_threshold' => config('kraite.throttlers.kucoin.safety_threshold', 0.85),
+            'atomic_reservation' => true,
         ];
     }
 

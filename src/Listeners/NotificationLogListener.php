@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Kraite\Core\Listeners;
 
+use Illuminate\Database\Eloquent\Model;
 use Illuminate\Foundation\Auth\User as AuthenticatableUser;
 use Illuminate\Notifications\Events\NotificationFailed;
 use Illuminate\Notifications\Events\NotificationSent;
@@ -14,6 +15,7 @@ use Kraite\Core\Models\Account;
 use Kraite\Core\Models\Notification;
 use Kraite\Core\Models\NotificationLog;
 use Kraite\Core\Notifications\Channels\AppPushChannel;
+use Kraite\Core\Support\SecretMasker;
 use ReflectionClass;
 use ReflectionProperty;
 use Throwable;
@@ -122,6 +124,7 @@ final class NotificationLogListener
                 $httpHeadersSent = $this->extractHttpHeadersSent($event->response);
                 $messageId = $this->extractMessageId($gatewayResponse, $channel);
                 $rawEmailContent = $this->extractRawEmailContent($event->response, $channel);
+                $rawEmailContent = $rawEmailContent === null ? null : SecretMasker::maskUrls($rawEmailContent);
             }
 
             // Build content dump for legal audit
@@ -363,55 +366,10 @@ final class NotificationLogListener
      */
     private function extractGatewayResponse(mixed $response): ?array
     {
-        // For Zeptomail: check if response has X-Zepto-Response header (added by ZeptoMailTransport)
-
-        // Case 1: Laravel wrapped SentMessage (has getSymfonySentMessage method)
-        if (is_object($response) && method_exists($response, 'getSymfonySentMessage')) {
-            $symfonySentMessage = $response->getSymfonySentMessage();
-            if (is_object($symfonySentMessage) && method_exists($symfonySentMessage, 'getOriginalMessage')) {
-                $originalMessage = $symfonySentMessage->getOriginalMessage();
-                if (is_object($originalMessage) && method_exists($originalMessage, 'getHeaders')) {
-                    $headers = $originalMessage->getHeaders();
-                    if (is_object($headers) && method_exists($headers, 'has') && $headers->has('X-Zepto-Response')) {
-                        if (method_exists($headers, 'get')) {
-                            $header = $headers->get('X-Zepto-Response');
-                            if (is_object($header) && method_exists($header, 'getBodyAsString')) {
-                                $headerValue = $header->getBodyAsString();
-                                if (is_string($headerValue)) {
-                                    $decoded = json_decode($headerValue, associative: true);
-                                    if (is_array($decoded)) {
-                                        /** @var array<string, mixed> */
-                                        return $decoded;
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        }
-
-        // Case 2: Direct Symfony SentMessage (from transport->send())
-        if (is_object($response) && method_exists($response, 'getOriginalMessage')) {
-            $originalMessage = $response->getOriginalMessage();
-            if (is_object($originalMessage) && method_exists($originalMessage, 'getHeaders')) {
-                $headers = $originalMessage->getHeaders();
-                if (is_object($headers) && method_exists($headers, 'has') && $headers->has('X-Zepto-Response')) {
-                    if (method_exists($headers, 'get')) {
-                        $header = $headers->get('X-Zepto-Response');
-                        if (is_object($header) && method_exists($header, 'getBodyAsString')) {
-                            $headerValue = $header->getBodyAsString();
-                            if (is_string($headerValue)) {
-                                $decoded = json_decode($headerValue, associative: true);
-                                if (is_array($decoded)) {
-                                    /** @var array<string, mixed> */
-                                    return $decoded;
-                                }
-                            }
-                        }
-                    }
-                }
-            }
+        // For Zeptomail: ZeptoMailTransport adds the answer as a header
+        $zeptomailResponse = $this->decodedMailHeader($response, 'X-Zepto-Response');
+        if ($zeptomailResponse !== null) {
+            return $zeptomailResponse;
         }
 
         if (is_array($response)) {
@@ -523,7 +481,12 @@ final class NotificationLogListener
         $reflection = new ReflectionClass($notification);
         foreach ($reflection->getProperties(ReflectionProperty::IS_PUBLIC) as $property) {
             $propertyName = $property->getName();
-            $dump[$propertyName] = $notification->{$propertyName} ?? null;
+            $value = $notification->{$propertyName} ?? null;
+
+            // The full record would put its decrypted columns in the log.
+            $dump[$propertyName] = $value instanceof Model
+                ? ['type' => $value::class, 'id' => $value->getKey()]
+                : $value;
         }
 
         // Also try to extract via methods
@@ -533,7 +496,7 @@ final class NotificationLogListener
 
         $encoded = json_encode($dump, flags: JSON_PRETTY_PRINT);
 
-        return is_string($encoded) ? $encoded : '{}';
+        return is_string($encoded) ? SecretMasker::maskUrls($encoded) : '{}';
     }
 
     /**
@@ -543,58 +506,8 @@ final class NotificationLogListener
      */
     private function extractHttpHeadersSent(mixed $response): ?array
     {
-        // For Zeptomail: check if response has X-Zepto-Request-Headers header (added by ZeptoMailTransport)
-
-        // Case 1: Laravel wrapped SentMessage
-        if (is_object($response) && method_exists($response, 'getSymfonySentMessage')) {
-            $symfonySentMessage = $response->getSymfonySentMessage();
-            if (is_object($symfonySentMessage) && method_exists($symfonySentMessage, 'getOriginalMessage')) {
-                $originalMessage = $symfonySentMessage->getOriginalMessage();
-                if (is_object($originalMessage) && method_exists($originalMessage, 'getHeaders')) {
-                    $headers = $originalMessage->getHeaders();
-                    if (is_object($headers) && method_exists($headers, 'has') && $headers->has('X-Zepto-Request-Headers')) {
-                        if (method_exists($headers, 'get')) {
-                            $header = $headers->get('X-Zepto-Request-Headers');
-                            if (is_object($header) && method_exists($header, 'getBodyAsString')) {
-                                $headerValue = $header->getBodyAsString();
-                                if (is_string($headerValue)) {
-                                    $decoded = json_decode($headerValue, associative: true);
-                                    if (is_array($decoded)) {
-                                        /** @var array<string, mixed> */
-                                        return $decoded;
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        }
-
-        // Case 2: Direct Symfony SentMessage
-        if (is_object($response) && method_exists($response, 'getOriginalMessage')) {
-            $originalMessage = $response->getOriginalMessage();
-            if (is_object($originalMessage) && method_exists($originalMessage, 'getHeaders')) {
-                $headers = $originalMessage->getHeaders();
-                if (is_object($headers) && method_exists($headers, 'has') && $headers->has('X-Zepto-Request-Headers')) {
-                    if (method_exists($headers, 'get')) {
-                        $header = $headers->get('X-Zepto-Request-Headers');
-                        if (is_object($header) && method_exists($header, 'getBodyAsString')) {
-                            $headerValue = $header->getBodyAsString();
-                            if (is_string($headerValue)) {
-                                $decoded = json_decode($headerValue, associative: true);
-                                if (is_array($decoded)) {
-                                    /** @var array<string, mixed> */
-                                    return $decoded;
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        }
-
-        return null;
+        // For Zeptomail: ZeptoMailTransport adds the request headers as a header
+        return $this->decodedMailHeader($response, 'X-Zepto-Request-Headers');
     }
 
     /**
@@ -609,49 +522,52 @@ final class NotificationLogListener
             return null;
         }
 
-        // Case 1: Laravel wrapped SentMessage
-        if (is_object($response) && method_exists($response, 'getSymfonySentMessage')) {
-            $symfonySentMessage = $response->getSymfonySentMessage();
-            if (is_object($symfonySentMessage) && method_exists($symfonySentMessage, 'getOriginalMessage')) {
-                $originalMessage = $symfonySentMessage->getOriginalMessage();
+        $message = $this->originalMailMessage($response);
 
-                // Get HTML body (priority) or text body (fallback)
-                if (is_object($originalMessage) && method_exists($originalMessage, 'getHtmlBody')) {
-                    $htmlBody = $originalMessage->getHtmlBody();
-                    if (is_string($htmlBody) && $htmlBody !== '') {
-                        return $htmlBody;
-                    }
-                }
+        // HTML body first, text body as fallback
+        foreach (['getHtmlBody', 'getTextBody'] as $method) {
+            $body = $message !== null && method_exists($message, $method) ? $message->{$method}() : null;
 
-                if (is_object($originalMessage) && method_exists($originalMessage, 'getTextBody')) {
-                    $textBody = $originalMessage->getTextBody();
-                    if (is_string($textBody) && $textBody !== '') {
-                        return $textBody;
-                    }
-                }
-            }
-        }
-
-        // Case 2: Direct Symfony SentMessage
-        if (is_object($response) && method_exists($response, 'getOriginalMessage')) {
-            $originalMessage = $response->getOriginalMessage();
-
-            // Get HTML body (priority) or text body (fallback)
-            if (is_object($originalMessage) && method_exists($originalMessage, 'getHtmlBody')) {
-                $htmlBody = $originalMessage->getHtmlBody();
-                if (is_string($htmlBody) && $htmlBody !== '') {
-                    return $htmlBody;
-                }
-            }
-
-            if (is_object($originalMessage) && method_exists($originalMessage, 'getTextBody')) {
-                $textBody = $originalMessage->getTextBody();
-                if (is_string($textBody) && $textBody !== '') {
-                    return $textBody;
-                }
+            if (is_string($body) && $body !== '') {
+                return $body;
             }
         }
 
         return null;
+    }
+
+    /**
+     * The mail as it was built, from Laravel's sent message or directly from
+     * the transport's sent message.
+     */
+    private function originalMailMessage(mixed $response): ?object
+    {
+        if (is_object($response) && method_exists($response, 'getSymfonySentMessage')) {
+            $response = $response->getSymfonySentMessage();
+        }
+
+        if (! is_object($response) || ! method_exists($response, 'getOriginalMessage')) {
+            return null;
+        }
+
+        $message = $response->getOriginalMessage();
+
+        return is_object($message) ? $message : null;
+    }
+
+    /**
+     * @return array<string, mixed>|null
+     */
+    private function decodedMailHeader(mixed $response, string $name): ?array
+    {
+        $message = $this->originalMailMessage($response);
+
+        if ($message === null || ! method_exists($message, 'getHeaders')) {
+            return null;
+        }
+
+        $decoded = json_decode($message->getHeaders()->get($name)?->getBodyAsString() ?? '', associative: true);
+
+        return is_array($decoded) ? $decoded : null;
     }
 }

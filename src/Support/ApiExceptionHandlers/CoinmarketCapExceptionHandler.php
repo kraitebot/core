@@ -131,39 +131,44 @@ final class CoinmarketCapExceptionHandler extends BaseExceptionHandler
     {
         $now = Carbon::now();
 
-        // 1) Generic logic first (honors Retry-After if present)
-        $base = $this->baseRateLimitUntil($exception);
-        if ($base->greaterThan($now)) {
-            return $base;
+        // 1) Retry-After wins.
+        $retryAfterUntil = $this->retryAfterUntil($exception);
+
+        if ($retryAfterUntil !== null) {
+            return $retryAfterUntil;
+        }
+
+        if (! $exception->hasResponse()) {
+            return $this->baseRateLimitUntil($exception);
         }
 
         // 2) Derive from vendor code (nested CMC "status.error_code" supported by trait)
         $meta = $this->extractHttpMeta($exception);
         $vendorCode = (int) ($meta['status_code'] ?? 0);
 
-        $serverNow = isset($meta['server_date'])
+        $serverNow = (isset($meta['server_date'])
             ? Carbon::parse($meta['server_date'])
-            : $now;
+            : $now->copy())->utc();
 
         // Minute-level caps (reset every 60s)
         if (in_array($vendorCode, $this->cmcMinuteCodes, strict: true)) {
             $resetAt = $this->nextWindowResetAt($serverNow, 1, 'm');
 
-            return $resetAt->copy()->addMilliseconds(random_int(20, 80));
+            return $this->localResetAt($serverNow, $resetAt);
         }
 
         // Daily cap: wait until start of next day
         if (in_array($vendorCode, $this->cmcDailyCodes, strict: true)) {
-            return $serverNow->copy()->startOfDay()->addDay()->addSeconds(random_int(2, 6));
+            return $this->localResetAt($serverNow, $serverNow->copy()->startOfDay()->addDay()->addSeconds(random_int(2, 6)));
         }
 
         // Monthly cap: wait until start of next month
         if (in_array($vendorCode, $this->cmcMonthlyCodes, strict: true)) {
-            return $serverNow->copy()->startOfMonth()->addMonth()->addSeconds(random_int(2, 6));
+            return $this->localResetAt($serverNow, $serverNow->copy()->startOfMonth()->addMonth()->addSeconds(random_int(2, 6)));
         }
 
         // 3) Unknown 429 flavor: conservative next-minute default
-        return $serverNow->copy()->startOfMinute()->addMinute()->addMilliseconds(random_int(20, 80));
+        return $this->localResetAt($serverNow, $serverNow->copy()->startOfMinute()->addMinute());
     }
 
     /**

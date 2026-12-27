@@ -19,6 +19,18 @@ trait HasScopes
         return $query->where('accounts.can_trade', true);
     }
 
+    /**
+     * Leaves out the throwaway copies made to test exchange keys, by the
+     * account page and by the registration wizard. They are not accounts of
+     * their own: they hold the keys of an account that is already listed.
+     */
+    public function scopeWithoutConnectivityDrafts(Builder $query): Builder
+    {
+        return $query
+            ->where('accounts.name', 'not like', 'Connection test for account %')
+            ->where('accounts.name', '!=', 'Registration connectivity test');
+    }
+
     public function scopeOnActiveApiSystem(Builder $query): Builder
     {
         return $query->whereHas(

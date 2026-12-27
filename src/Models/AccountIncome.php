@@ -17,7 +17,7 @@ use Kraite\Core\Abstracts\BaseModel;
  * @property int $account_id
  * @property string $tran_id
  * @property string $income_type
- * @property string|null $symbol
+ * @property string|null $symbol Empty for account-level records such as transfers.
  * @property string $income
  * @property string|null $asset
  * @property Carbon $occurred_at

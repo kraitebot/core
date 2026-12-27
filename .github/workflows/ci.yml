@@ -18,8 +18,8 @@ jobs:
 
       - name: Checkout local packages
         run: |
-          git clone --depth 1 https://github.com/brunocfalcao/step-dispatcher.git packages/brunocfalcao/step-dispatcher
-          git clone --depth 1 https://github.com/brunocfalcao/laravel-helpers.git packages/brunocfalcao/laravel-helpers
+          git clone --depth 1 --branch v2.0.2 https://github.com/brunocfalcao/step-dispatcher.git packages/brunocfalcao/step-dispatcher
+          git clone --depth 1 --branch v1.0.0 https://github.com/brunocfalcao/laravel-helpers.git packages/brunocfalcao/laravel-helpers
 
       - name: Setup PHP
         uses: shivammathur/setup-php@v2
@@ -30,8 +30,8 @@ jobs:
 
       - name: Install Composer dependencies
         run: |
-          composer config repositories.step-dispatcher path packages/brunocfalcao/step-dispatcher
-          composer config repositories.laravel-helpers path packages/brunocfalcao/laravel-helpers
+          composer config repositories.step-dispatcher '{"type": "path", "url": "packages/brunocfalcao/step-dispatcher", "options": {"versions": {"brunocfalcao/step-dispatcher": "dev-master"}}}'
+          composer config repositories.laravel-helpers '{"type": "path", "url": "packages/brunocfalcao/laravel-helpers", "options": {"versions": {"brunocfalcao/laravel-helpers": "dev-master"}}}'
           composer install --no-interaction --prefer-dist --optimize-autoloader
 
       - name: PHP syntax check
@@ -41,6 +41,9 @@ jobs:
             if ! php -l "$file" 2>&1 | grep -q "No syntax errors"; then
               errors=$((errors + 1))
             fi
-          done < <(find src -name "*.php")
-          echo "Checked $(find src -name '*.php' | wc -l) files, $errors errors"
-          exit $errors
+          done < <(find src database config routes tests -name "*.php")
+          echo "Checked $(find src database config routes tests -name '*.php' | wc -l) files, $errors errors"
+          [ "$errors" -eq 0 ]
+
+      - name: Package imports exist
+        run: php .github/scripts/check-imports.php

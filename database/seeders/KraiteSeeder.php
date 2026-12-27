@@ -33,19 +33,21 @@ final class KraiteSeeder extends Seeder
         // Disable ModelLog during seeding
         ModelLog::disable();
 
-        // Disable observers during seeding to prevent notification spam
-        ExchangeSymbol::withoutEvents(function () {
-            Account::withoutEvents(function () {
-                Position::withoutEvents(function () {
-                    User::withoutEvents(function () {
-                        $this->runSeeding();
+        try {
+            // Disable observers during seeding to prevent notification spam
+            ExchangeSymbol::withoutEvents(function () {
+                Account::withoutEvents(function () {
+                    Position::withoutEvents(function () {
+                        User::withoutEvents(function () {
+                            $this->runSeeding();
+                        });
                     });
                 });
             });
-        });
-
-        // Re-enable ModelLog after seeding
-        ModelLog::enable();
+        } finally {
+            // Re-enable ModelLog after seeding
+            ModelLog::enable();
+        }
     }
 
     /**
@@ -424,13 +426,18 @@ final class KraiteSeeder extends Seeder
     }
 
     /**
-     * Seed the admin user from configuration.
+     * Seed the admin user from configuration. An existing admin keeps the
+     * password, name and channels that were set since.
      */
     public function seedAdminUser(): User
     {
         $admin = User::firstOrNew(['email' => config('kraite.admin_user_email')]);
 
-        if (! $admin->exists && empty($admin->uuid)) {
+        if ($admin->exists) {
+            return $admin;
+        }
+
+        if (empty($admin->uuid)) {
             $admin->uuid = (string) Str::uuid();
         }
 
@@ -537,19 +544,26 @@ final class KraiteSeeder extends Seeder
     }
 
     /**
-     * Seed the Engine singleton record.
+     * Seed the Engine singleton record. The trading switches are set once:
+     * on a running installation they are the operator's or the guard's. A
+     * value that is not configured here never clears a stored one.
      */
     public function seedKraite(): void
     {
+        $switches = Kraite::query()->whereKey(1)->exists()
+            ? []
+            : ['allow_opening_positions' => true, 'is_cooling_down' => false];
+
         Kraite::updateOrCreate(
             ['id' => 1],
             [
-                'allow_opening_positions' => true,
-                'is_cooling_down' => false,
-                'admin_pushover_application_key' => config('kraite.admin_user_pushover_application_key'),
-                'admin_pushover_user_key' => config('kraite.admin_user_pushover_user_key'),
-                'admin_telegram_chat_id' => config('kraite.admin_user_telegram_chat_id'),
-                'email' => config('kraite.admin_user_email'),
+                ...$switches,
+                ...array_filter([
+                    'admin_pushover_application_key' => config('kraite.admin_user_pushover_application_key'),
+                    'admin_pushover_user_key' => config('kraite.admin_user_pushover_user_key'),
+                    'admin_telegram_chat_id' => config('kraite.admin_user_telegram_chat_id'),
+                    'email' => config('kraite.admin_user_email'),
+                ], filled(...)),
                 'timeframes' => ['1h', '4h', '1d'],
             ]
         );
@@ -562,16 +576,14 @@ final class KraiteSeeder extends Seeder
     public function seedAdditionalSymbols(): void {}
 
     /**
-     * Update exchange symbols settings.
+     * Give exchange symbols the default ladder where none is set. The
+     * default gaps come from the table itself.
      */
     public function updateExchangeSymbols(): void
     {
-        // From SchemaSeeder12 - Set limit quantity multipliers and gap percentages
-        ExchangeSymbol::query()->update([
-            'limit_quantity_multipliers' => [2, 2, 2, 2],
-            'percentage_gap_long' => 8.5,
-            'percentage_gap_short' => 9.5,
-        ]);
+        ExchangeSymbol::query()
+            ->whereNull('limit_quantity_multipliers')
+            ->update(['limit_quantity_multipliers' => [2, 2, 2, 2]]);
     }
 
     /**
@@ -582,23 +594,35 @@ final class KraiteSeeder extends Seeder
         $engine = Kraite::find(1);
 
         if ($engine) {
-            $engine->binance_api_key = config('kraite.api.credentials.binance.api_key');
-            $engine->binance_api_secret = config('kraite.api.credentials.binance.api_secret');
-            $engine->kucoin_api_key = config('kraite.api.credentials.kucoin.api_key');
-            $engine->kucoin_api_secret = config('kraite.api.credentials.kucoin.api_secret');
-            $engine->kucoin_passphrase = config('kraite.api.credentials.kucoin.passphrase');
-            $engine->bitget_api_key = config('kraite.api.credentials.bitget.api_key');
-            $engine->bitget_api_secret = config('kraite.api.credentials.bitget.api_secret');
-            $engine->bitget_passphrase = config('kraite.api.credentials.bitget.passphrase');
-            $engine->coinmarketcap_api_key = config('kraite.api.credentials.coinmarketcap.api_key');
-            $engine->taapi_secret = config('kraite.api.credentials.taapi.secret');
-            $engine->nowpayments_api_key = config('kraite.api.credentials.nowpayments.api_key');
-            $engine->nowpayments_ipn_secret = config('kraite.api.credentials.nowpayments.ipn_secret');
+            $sources = [
+                'binance_api_key' => 'kraite.api.credentials.binance.api_key',
+                'binance_api_secret' => 'kraite.api.credentials.binance.api_secret',
+                'bybit_api_key' => 'kraite.api.credentials.bybit.api_key',
+                'bybit_api_secret' => 'kraite.api.credentials.bybit.api_secret',
+                'kucoin_api_key' => 'kraite.api.credentials.kucoin.api_key',
+                'kucoin_api_secret' => 'kraite.api.credentials.kucoin.api_secret',
+                'kucoin_passphrase' => 'kraite.api.credentials.kucoin.passphrase',
+                'bitget_api_key' => 'kraite.api.credentials.bitget.api_key',
+                'bitget_api_secret' => 'kraite.api.credentials.bitget.api_secret',
+                'bitget_passphrase' => 'kraite.api.credentials.bitget.passphrase',
+                'coinmarketcap_api_key' => 'kraite.api.credentials.coinmarketcap.api_key',
+                'taapi_secret' => 'kraite.api.credentials.taapi.secret',
+                'nowpayments_api_key' => 'kraite.api.credentials.nowpayments.api_key',
+                'nowpayments_ipn_secret' => 'kraite.api.credentials.nowpayments.ipn_secret',
+                'resend_api_key' => 'services.resend.key',
+            ];
 
-            $resendApiKey = config('services.resend.key');
+            // A key that is not configured here never clears a stored one.
+            // The stored mail key wins over the configured one, as it does
+            // when mail is sent.
+            foreach ($sources as $column => $source) {
+                if ($column === 'resend_api_key' && filled($engine->resend_api_key)) {
+                    continue;
+                }
 
-            if (filled($resendApiKey)) {
-                $engine->resend_api_key = $resendApiKey;
+                if (filled(config($source))) {
+                    $engine->{$column} = config($source);
+                }
             }
 
             $engine->save();
@@ -613,9 +637,7 @@ final class KraiteSeeder extends Seeder
         $engine = Kraite::find(1);
 
         if ($engine) {
-            $engine->bybit_api_key = config('kraite.api.credentials.bybit.api_key');
-            $engine->bybit_api_secret = config('kraite.api.credentials.bybit.api_secret');
-            $engine->notification_channels = ['pushover', 'mail'];
+            $engine->notification_channels ??= ['pushover', 'mail'];
             $engine->save();
         }
     }
@@ -1194,11 +1216,17 @@ final class KraiteSeeder extends Seeder
             return;
         }
 
+        // Trading pairs point at the ids of the coins, so the coins of a
+        // running installation are never replaced.
+        if (DB::table('symbols')->exists()) {
+            return;
+        }
+
         try {
-            // Disable foreign key checks for truncation
+            // The dump holds ids of its own; load it without relationship checks
             DB::statement('SET FOREIGN_KEY_CHECKS=0');
 
-            // Truncate symbols table before loading dump
+            // Start the ids from the beginning
             DB::table('symbols')->truncate();
 
             // Execute dump file
@@ -1212,12 +1240,11 @@ final class KraiteSeeder extends Seeder
 
             // Delete symbols without cmc_id (orphaned records from old workflows)
             DB::table('symbols')->whereNull('cmc_id')->delete();
-
-            // Re-enable foreign key checks
-            DB::statement('SET FOREIGN_KEY_CHECKS=1');
         } catch (Throwable $e) {
             // Dump file is incompatible with current schema - skip seeding
             return;
+        } finally {
+            DB::statement('SET FOREIGN_KEY_CHECKS=1');
         }
     }
 }

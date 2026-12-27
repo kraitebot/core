@@ -270,14 +270,14 @@ final class AccountExchangeOperations
 
         $this->apiResponse = $this->withApi()->incomeHistory($this->apiProperties);
 
-        $decoded = $this->apiResponse instanceof Response
-            ? json_decode((string) $this->apiResponse->getBody(), true)
-            : (is_array($this->apiResponse) ? $this->apiResponse : []);
+        $records = json_decode((string) $this->apiResponse->getBody(), true);
 
-        return new ApiResponse(
-            response: $this->apiResponse instanceof Response ? $this->apiResponse : null,
-            result: is_array($decoded) ? $decoded : []
-        );
+        // Never read as "no records": the caller would take the history as complete.
+        if (! is_array($records) || ! array_is_list($records)) {
+            throw new UnexpectedValueException("{$this->account->apiSystem->canonical} did not return a readable income history.");
+        }
+
+        return new ApiResponse(response: $this->apiResponse, result: $records);
     }
 
     /**

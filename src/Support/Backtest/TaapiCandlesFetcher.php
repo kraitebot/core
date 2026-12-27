@@ -6,13 +6,13 @@ namespace Kraite\Core\Support\Backtest;
 
 use Carbon\Carbon;
 use Carbon\CarbonInterface;
-use DateTimeZone;
 use Illuminate\Support\Facades\DB;
 use InvalidArgumentException;
 use Kraite\Core\Enums\BacktestTimeframe;
 use Kraite\Core\Models\ExchangeSymbol;
 use Kraite\Core\Models\Kraite;
 use Kraite\Core\Support\Apis\REST\TaapiApi;
+use Kraite\Core\Support\Backtest\Concerns\StoresCandles;
 use Kraite\Core\Support\ValueObjects\ApiCredentials;
 use Kraite\Core\Support\ValueObjects\ApiProperties;
 use RuntimeException;
@@ -36,6 +36,8 @@ use Throwable;
  */
 final class TaapiCandlesFetcher
 {
+    use StoresCandles;
+
     private const MAX_RESULTS_PER_CALL = 300;
 
     /**
@@ -132,11 +134,7 @@ final class TaapiCandlesFetcher
             $latest = $latest === null ? $ts : max($latest, $ts);
         }
 
-        DB::table('candles')->upsert(
-            $rows,
-            ['exchange_symbol_id', 'timeframe', 'timestamp'],
-            ['open', 'high', 'low', 'close', 'volume', 'candle_time_utc', 'candle_time_local', 'updated_at']
-        );
+        $this->storeCandles($rows);
 
         return [
             'inserted' => count($rows),
@@ -271,26 +269,13 @@ final class TaapiCandlesFetcher
      */
     private function buildRow(ExchangeSymbol $symbol, string $timeframe, int $tsSec, array $row, CarbonInterface $now): array
     {
-        $candleTime = Carbon::createFromTimestamp($tsSec, 'UTC');
-        $timeZone = config('app.timezone', 'UTC');
-        if (! is_string($timeZone) && ! is_int($timeZone) && ! $timeZone instanceof DateTimeZone) {
-            $timeZone = 'UTC';
-        }
-
-        return [
-            'exchange_symbol_id' => $symbol->id,
-            'timeframe' => $timeframe,
+        return $this->candleRow($symbol, $timeframe, $tsSec, [
             'open' => $this->scalarString($row['open'] ?? null, '0'),
             'high' => $this->scalarString($row['high'] ?? null, '0'),
             'low' => $this->scalarString($row['low'] ?? null, '0'),
             'close' => $this->scalarString($row['close'] ?? null, '0'),
             'volume' => $this->scalarString($row['volume'] ?? null, '0'),
-            'timestamp' => $tsSec,
-            'candle_time_utc' => $candleTime->format('Y-m-d H:i:s'),
-            'candle_time_local' => $candleTime->copy()->setTimezone($timeZone)->format('Y-m-d H:i:s'),
-            'created_at' => $now,
-            'updated_at' => $now,
-        ];
+        ], $now);
     }
 
     private function scalarString(mixed $value, string $default): string
@@ -334,16 +319,5 @@ final class TaapiCandlesFetcher
             'bitget' => 'bitget',
             default => 'binancefutures',
         };
-    }
-
-    private function assertSupportedTimeframe(string $timeframe): void
-    {
-        if (BacktestTimeframe::tryFrom($timeframe) === null) {
-            throw new InvalidArgumentException(sprintf(
-                'Unsupported timeframe "%s". Allowed: %s.',
-                $timeframe,
-                implode(', ', BacktestTimeframe::values())
-            ));
-        }
     }
 }

@@ -506,6 +506,8 @@ final class NotificationMessageBuilder
                         "3. Edit the API key used for \"{$accountName}\"\n".
                         "4. Add this IP to the whitelist: {$ip}\n".
                         "5. Save\n\n".
+                        "If this IP is already on the whitelist, {$exchangeTitle} may be refusing the key itself. ".
+                        "Check that the key still exists, is enabled and has futures trading permission, or create a new key.\n\n".
                         'Once done, everything will work seamlessly. Thank you!',
                     'pushoverMessage' => "{$exchangeTitle}: Please whitelist IP {$ip}\nAccount: {$accountName}",
                     'actionUrl' => null,
@@ -1070,6 +1072,21 @@ final class NotificationMessageBuilder
                     'actionUrl' => null,
                     'actionLabel' => null,
                     'priority' => -1,
+                ];
+            })(),
+
+            'websocket_reconnect_storm' => (static function () use ($context) {
+                $url = is_string($context['url'] ?? null) ? $context['url'] : 'wss://(unknown)';
+                $attempts = (int) ($context['attempts'] ?? 0);
+
+                return [
+                    'severity' => NotificationSeverity::High,
+                    'title' => 'WebSocket Reconnect Storm',
+                    'emailMessage' => "A live exchange stream failed to recover after {$attempts} reconnect attempts in a row. The bot keeps trying.\n\nURL: {$url}\nAttempts without data: {$attempts}\n\nInvestigate upstream (URL deprecation, IP ban, network or DNS outage).",
+                    'pushoverMessage' => "WS reconnect storm — {$attempts} attempts without data.",
+                    'actionUrl' => null,
+                    'actionLabel' => null,
+                    'priority' => 0,
                 ];
             })(),
 

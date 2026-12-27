@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Kraite\Core\Commands\Cronjobs;
 
 use Illuminate\Support\Facades\Log;
+use Kraite\Core\Models\NotificationLog;
 use Kraite\Core\Models\User;
 use Kraite\Core\Support\Billing\InsufficientFundsException;
 use Kraite\Core\Support\Billing\Wallet;
@@ -42,7 +43,7 @@ use Throwable;
 final class RenewSubscriptionsCommand extends BaseCommand
 {
     protected $signature = 'kraite:cron-renew-subscriptions
-                            {--dry-run : Report what would be renewed without writing}
+                            {--dry-run : Report what would be renewed and who would be warned, without writing or sending}
                             {--output : Display command output (silent by default)}';
 
     protected $description = 'Process monthly subscription renewals. Fires pre-warnings 7 days out + 2 days before trial end. Debits the monthly rate or flips the user to read-only on insufficient funds.';
@@ -85,7 +86,9 @@ final class RenewSubscriptionsCommand extends BaseCommand
             // Trial-ending pre-warning (2 days before expiry, wallet short).
             if ($user->isTrialActive()) {
                 if ($this->trialExpiresInDays($user, 2) && ! $user->subscriptionCoversNextRenewal()) {
-                    $this->notifyTrialEnding($user, $rate);
+                    $dryRun
+                        ? $this->verboseInfo("DRY RUN — would warn user {$user->id}: trial ends in 2 days")
+                        : $this->notifyTrialEnding($user, $rate);
                     $trialWarned++;
                 }
 
@@ -94,7 +97,9 @@ final class RenewSubscriptionsCommand extends BaseCommand
 
             // Low-balance pre-warning (renewal in 7 days, wallet short).
             if ($this->renewalInDays($user, 7) && ! $user->subscriptionCoversNextRenewal()) {
-                $this->notifyLowBalance($user, $rate);
+                $dryRun
+                    ? $this->verboseInfo("DRY RUN — would warn user {$user->id}: balance too low for the renewal in 7 days")
+                    : $this->notifyLowBalance($user, $rate);
                 $preWarned++;
             }
 
@@ -116,7 +121,10 @@ final class RenewSubscriptionsCommand extends BaseCommand
             }
 
             try {
-                $wallet->runRenewal($user);
+                if ($wallet->renewIfDue($user) === null) {
+                    continue;
+                }
+
                 $renewed++;
                 $totalDebitedUsdt += $rate;
                 $this->verboseInfo("user {$user->id} ({$user->email}) — renewed at {$rate}, anchor → {$user->subscription_renews_at->toDateString()}");
@@ -214,8 +222,23 @@ final class RenewSubscriptionsCommand extends BaseCommand
         }
     }
 
+    /**
+     * One alert per unpaid month: the renewal date stays in the past until a
+     * renewal succeeds, so an alert logged after it belongs to this episode.
+     */
     private function notifyClosingMode(User $user, string $rate): void
     {
+        $alreadyWarned = NotificationLog::query()
+            ->where('user_id', $user->id)
+            ->where('canonical', 'subscription_closing_mode')
+            ->where('status', '!=', 'failed')
+            ->where('created_at', '>=', $user->subscription_renews_at)
+            ->exists();
+
+        if ($alreadyWarned) {
+            return;
+        }
+
         try {
             NotificationService::send(
                 user: $user,

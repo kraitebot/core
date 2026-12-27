@@ -44,8 +44,7 @@ trait MapsSymbolConfigQuery
             ->map(function (array $position): array {
                 $symbol = (string) $position['symbol'];
                 if ($symbol !== '') {
-                    $parts = $this->identifyBaseAndQuote($symbol);
-                    $symbol = $this->baseWithQuote($parts['base'], $parts['quote']);
+                    $symbol = $this->normaliseSymbol($symbol);
                 }
 
                 $marginType = (int) ($position['tradeMode'] ?? 0) === 1 ? 'ISOLATED' : 'CROSSED';

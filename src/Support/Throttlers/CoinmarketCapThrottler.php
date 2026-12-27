@@ -52,6 +52,7 @@ final class CoinmarketCapThrottler extends BaseApiThrottler
             'requests_per_window' => config('kraite.throttlers.coinmarketcap.requests_per_window', 30),
             'window_seconds' => config('kraite.throttlers.coinmarketcap.window_seconds', 60),
             'min_delay_between_requests_ms' => config('kraite.throttlers.coinmarketcap.min_delay_between_requests_ms', 2000),
+            'atomic_reservation' => true,
         ];
     }
 

@@ -7,6 +7,7 @@ namespace Kraite\Core\Commands\Tests;
 use Illuminate\Console\Command;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
+use Kraite\Core\Concerns\Commands\EmptiesTables;
 use Kraite\Core\Jobs\Testing\StressTestCmcJob;
 use Kraite\Core\Jobs\Testing\StressTestTaapiJob;
 use StepDispatcher\Models\Step;
@@ -23,6 +24,8 @@ use StepDispatcher\Models\Step;
  */
 final class ThrottlerStressTestCommand extends Command
 {
+    use EmptiesTables;
+
     protected $signature = 'kraite:test-throttler-stress
                             {--count=1000 : Step count(s) — single value applies to all APIs, or comma-separated to match --api positions}
                             {--api=taapi : API system(s) to stress, comma-separated (taapi,cmc)}';
@@ -62,15 +65,13 @@ final class ThrottlerStressTestCommand extends Command
         $perApi = array_combine($apis, $counts);
         $totalSteps = array_sum($counts);
 
+        if ($this->refusesToEmptyTables('Stress test')) {
+            return self::FAILURE;
+        }
+
         $this->info('Cleaning operational tables and logs...');
 
-        DB::statement('SET FOREIGN_KEY_CHECKS=0;');
-        DB::table('steps')->truncate();
-        DB::table('steps_archive')->truncate();
-        DB::table('steps_dispatcher_ticks')->truncate();
-        DB::table('api_request_logs')->truncate();
-        DB::table('model_logs')->truncate();
-        DB::statement('SET FOREIGN_KEY_CHECKS=1;');
+        $this->emptyTables(['steps', 'steps_archive', 'steps_dispatcher_ticks', 'api_request_logs', 'model_logs']);
 
         cleanLogsFolder();
 

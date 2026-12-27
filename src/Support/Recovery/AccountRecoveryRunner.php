@@ -62,7 +62,9 @@ final class AccountRecoveryRunner
         $this->report->line("=== Account #{$this->account->id} ({$this->account->name}, {$exchange}) ===");
 
         if (! $this->healthCheck()) {
+            // Not rebuilt, so its records may be wrong: openings stay off.
             $this->report->accountsSkipped++;
+            $this->report->accountsFailed++;
 
             return;
         }
@@ -110,6 +112,7 @@ final class AccountRecoveryRunner
             return true;
         } catch (Throwable $e) {
             $this->report->accountsSkipped++;
+            $this->report->accountsFailed++;
             $this->report->warning("Account #{$this->account->id} ({$exchange}) aborted: {$e->getMessage()}");
             $this->report->line("  ✗ Recoverer aborted: {$e->getMessage()}");
 

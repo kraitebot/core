@@ -25,8 +25,7 @@ trait MapsPositionsQuery
             ->map(function ($position) {
                 // Format symbol using exchange-specific convention (BTCUSDT for Binance)
                 if (isset($position['symbol'])) {
-                    $parts = $this->identifyBaseAndQuote($position['symbol']);
-                    $position['symbol'] = $this->baseWithQuote($parts['base'], $parts['quote']);
+                    $position['symbol'] = $this->normaliseSymbol((string) $position['symbol']);
                 }
 
                 return $position;

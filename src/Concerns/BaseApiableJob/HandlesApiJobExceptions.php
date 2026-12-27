@@ -116,6 +116,9 @@ trait HandlesApiJobExceptions
         } catch (Throwable $commandException) {
             // Command might fail in test environment or when API is unavailable
             // We'll still retry with existing recvwindow_margin
+            Log::channel('jobs')->warning('[RECV-WINDOW] could not update the safety margin', [
+                'error' => $commandException->getMessage(),
+            ]);
         }
 
         $this->retryPerApiThrottlingDelay($e);

@@ -5,7 +5,6 @@ declare(strict_types=1);
 namespace Kraite\Core\Models;
 
 use Carbon\Carbon;
-use Illuminate\Database\Eloquent\Factories\HasFactory;
 use Kraite\Core\Abstracts\BaseModel;
 
 /**
@@ -23,9 +22,9 @@ use Kraite\Core\Abstracts\BaseModel;
  */
 final class Server extends BaseModel
 {
-    use HasFactory;
-
     protected $table = 'servers';
+
+    protected $hidden = ['secret'];
 
     protected $casts = [
         'is_apiable' => 'boolean',
@@ -33,9 +32,4 @@ final class Server extends BaseModel
         'created_at' => 'datetime',
         'updated_at' => 'datetime',
     ];
-
-    public function accounts()
-    {
-        return $this->hasMany(Account::class);
-    }
 }

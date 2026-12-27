@@ -6,7 +6,6 @@ namespace Kraite\Core\Concerns\ExchangeSymbol;
 
 use Carbon\Carbon;
 use Illuminate\Database\Eloquent\Collection;
-use Kraite\Core\Models\ApiSystem;
 use Kraite\Core\Models\ExchangeSymbol;
 use Kraite\Core\Trading\Exchange\Exchange;
 
@@ -71,7 +70,7 @@ trait HasAccessors
      */
     public function getParsedTradingPairAttribute(): ?string
     {
-        $apiSystem = ApiSystem::find($this->api_system_id);
+        $apiSystem = $this->apiSystem;
         if (! $apiSystem) {
             return null;
         }

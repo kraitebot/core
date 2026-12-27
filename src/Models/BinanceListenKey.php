@@ -32,6 +32,8 @@ final class BinanceListenKey extends BaseModel
 
     protected $guarded = ['id'];
 
+    protected $hidden = ['listen_key'];
+
     protected $casts = [
         'listen_key' => 'encrypted',
         'last_created_at' => 'datetime',

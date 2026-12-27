@@ -8,6 +8,7 @@ use Kraite\Core\Abstracts\BaseQueueableJob;
 use Kraite\Core\Enums\OrderStatus;
 use Kraite\Core\Jobs\Atomic\Order\CancelSingleAlgoOrderJob;
 use Kraite\Core\Jobs\Atomic\Order\CorrectModifiedOrderJob;
+use Kraite\Core\Jobs\Atomic\Order\RearmFailedOrderCorrectionJob;
 use Kraite\Core\Jobs\Atomic\Order\RecreateCancelledOrderJob;
 use Kraite\Core\Jobs\Atomic\Order\SyncPositionOrdersJob;
 use Kraite\Core\Models\Order;
@@ -40,6 +41,8 @@ use StepDispatcher\Models\Step;
  *   3. Sync to get CANCELLED status
  *   4. RecreateCancelledOrderJob → create new order with reference values
  *   5. SyncPositionOrdersJob → verify recreation + update position status
+ *   + resolve-exception: RearmFailedOrderCorrectionJob → hand a cancelled
+ *     order without replacement to the normal replacement workflow
  */
 final class PrepareOrderCorrectionJob extends BaseQueueableJob
 {
@@ -214,6 +217,20 @@ final class PrepareOrderCorrectionJob extends BaseQueueableJob
             ],
             'block_uuid' => $blockUuid,
             'index' => 4,
+        ]);
+
+        // Resolve-exception: a cancelled order must not stay marked as
+        // handled when its replacement never reached the exchange.
+        Step::create([
+            'class' => $resolver->resolve(RearmFailedOrderCorrectionJob::class),
+            'queue' => 'positions',
+            'arguments' => [
+                'positionId' => $this->position->id,
+                'orderId' => $this->order->id,
+            ],
+            'block_uuid' => $blockUuid,
+            'index' => 1,
+            'type' => 'resolve-exception',
         ]);
 
         return [

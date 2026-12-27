@@ -80,7 +80,8 @@ final class CandleFactory extends Factory
         return $this->state(function (array $attributes) use ($timestamp) {
             return [
                 'timestamp' => $timestamp,
-                'candle_time' => date('Y-m-d H:i:s', $timestamp),
+                'candle_time_utc' => gmdate('Y-m-d H:i:s', $timestamp),
+                'candle_time_local' => date('Y-m-d H:i:s', $timestamp),
             ];
         });
     }

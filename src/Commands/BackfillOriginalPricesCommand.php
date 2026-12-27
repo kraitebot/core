@@ -59,8 +59,8 @@ final class BackfillOriginalPricesCommand extends BaseCommand
         $skippedNoSignal = 0;
 
         Order::query()
-            ->whereNull('original_price')
-            ->orWhereNull('original_quantity')
+            // Grouped, so that paging applies to both halves of the condition.
+            ->where(fn ($query) => $query->whereNull('original_price')->orWhereNull('original_quantity'))
             ->orderBy('id')
             ->chunkById($chunkSize, function ($orders) use (
                 $dryRun,

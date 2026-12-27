@@ -26,7 +26,7 @@ trait HasScopes
 
     public function scopeCancellable(Builder $query): Builder
     {
-        return $query->whereIn('type', ['LIMIT', 'STOP-LOSS', 'PROFIT-LIMIT', 'PROFIT-MARKET']);
+        return $query->whereIn('type', ['LIMIT', 'STOP-MARKET', 'PROFIT-LIMIT', 'PROFIT-MARKET']);
     }
 
     public function scopeActiveOnExchange(Builder $query): Builder

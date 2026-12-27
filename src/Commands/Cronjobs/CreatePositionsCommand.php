@@ -4,8 +4,8 @@ declare(strict_types=1);
 
 namespace Kraite\Core\Commands\Cronjobs;
 
-use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
+use Kraite\Core\Concerns\Commands\EmptiesTables;
 use Kraite\Core\Jobs\Lifecycles\Account\PreparePositionsOpeningJob;
 use Kraite\Core\Jobs\Lifecycles\Position\DispatchPositionJob;
 use Kraite\Core\Models\Account;
@@ -20,6 +20,8 @@ use Throwable;
 
 final class CreatePositionsCommand extends BaseCommand
 {
+    use EmptiesTables;
+
     /**
      * The name and signature of the console command.
      *
@@ -51,27 +53,22 @@ final class CreatePositionsCommand extends BaseCommand
             // production reset is ever genuinely needed, that should be a
             // separate, explicitly-named, audit-logged command — not a
             // flag on the every-tick opening cron.
-            if (! app()->environment(['local', 'testing'])) {
-                $this->error(sprintf(
-                    '[CREATE-POSITIONS] --clean refused: current environment is "%s". This flag only runs in local or testing.',
-                    app()->environment()
-                ));
-
+            if ($this->refusesToEmptyTables()) {
                 return self::FAILURE;
             }
 
             $this->verboseInfo('Truncating positions, orders, steps, and related tables...');
 
-            DB::statement('SET FOREIGN_KEY_CHECKS=0;');
-            DB::table('orders')->truncate();
-            DB::table('positions')->truncate();
-            DB::table('steps')->truncate();
-            DB::table('steps_dispatcher_ticks')->truncate();
-            DB::table('api_request_logs')->truncate();
-            DB::table('api_snapshots')->truncate();
-            DB::table('notification_logs')->truncate();
-            DB::table('model_logs')->truncate();
-            DB::statement('SET FOREIGN_KEY_CHECKS=1;');
+            $this->emptyTables([
+                'orders',
+                'positions',
+                'steps',
+                'steps_dispatcher_ticks',
+                'api_request_logs',
+                'api_snapshots',
+                'notification_logs',
+                'model_logs',
+            ]);
 
             $this->verboseInfo('✓ Tables truncated');
 

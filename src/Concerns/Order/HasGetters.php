@@ -21,7 +21,7 @@ trait HasGetters
             return false;
         }
 
-        // Compare exchange ids strictly and null‑safe.
-        return (string) $this->exchange_order_id === (string) $last->exchange_order_id;
+        // Compare rows, not exchange ids: every rung without an exchange id would match.
+        return $this->is($last);
     }
 }

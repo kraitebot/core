@@ -242,12 +242,15 @@ final class TaapiExceptionHandler extends BaseExceptionHandler
     {
         $now = Carbon::now();
 
-        // 1) Use base logic first (honors Retry-After if present)
-        $baseUntil = $this->baseRateLimitUntil($exception);
+        // 1) Retry-After wins.
+        $retryAfterUntil = $this->retryAfterUntil($exception);
 
-        // If parent already derived a future time (e.g., via Retry-After), keep it
-        if ($baseUntil->greaterThan($now)) {
-            return $baseUntil;
+        if ($retryAfterUntil !== null) {
+            return $retryAfterUntil;
+        }
+
+        if (! $exception->hasResponse()) {
+            return $this->baseRateLimitUntil($exception);
         }
 
         // 2) No Retry-After: wait a full 3 seconds from now

@@ -72,8 +72,8 @@ final class Kraite extends BaseModel
 
         'top_up_minimum_when_covered_usdt' => 'decimal:4',
 
-        // BSCS (Black Swan Composite Score) — Phase 1 telemetry.
-        // Phase 2 wires `bscs_block_active` into HasTradingGuards.
+        // BSCS (Black Swan Composite Score). HasTradingGuards pauses openings
+        // on `bscs_cooldown_until`; `bscs_block_active` is for display only.
         'bscs_score' => 'integer',
         'bscs_synced_at' => 'datetime',
         'bscs_block_active' => 'boolean',
@@ -129,6 +129,9 @@ final class Kraite extends BaseModel
         'taapi_secret',
         'admin_pushover_user_key',
         'admin_pushover_application_key',
+        'nowpayments_api_key',
+        'nowpayments_ipn_secret',
+        'resend_api_key',
     ];
 
     /**

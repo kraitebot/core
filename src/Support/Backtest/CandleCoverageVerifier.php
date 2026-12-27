@@ -6,9 +6,9 @@ namespace Kraite\Core\Support\Backtest;
 
 use Carbon\Carbon;
 use Illuminate\Support\Facades\DB;
-use InvalidArgumentException;
 use Kraite\Core\Enums\BacktestTimeframe;
 use Kraite\Core\Models\ExchangeSymbol;
+use Kraite\Core\Support\Backtest\Concerns\ChecksTimeframe;
 
 /**
  * CandleCoverageVerifier
@@ -31,6 +31,8 @@ use Kraite\Core\Models\ExchangeSymbol;
  */
 final class CandleCoverageVerifier
 {
+    use ChecksTimeframe;
+
     /**
      * Report coverage for a given symbol + timeframe.
      *
@@ -89,7 +91,7 @@ final class CandleCoverageVerifier
 
         $now = Carbon::now('UTC');
         $latestCarbon = Carbon::createFromTimestamp($latestSec, 'UTC');
-        $stalenessHours = round($now->diffInMinutes($latestCarbon) / 60, 2);
+        $stalenessHours = round($latestCarbon->diffInMinutes($now) / 60, 2);
         $isFresh = $stalenessHours <= ($intervalSec / 3600) * 2;
 
         $contiguity = $expected > 0
@@ -177,16 +179,5 @@ final class CandleCoverageVerifier
             'is_fresh' => false,
             'staleness_hours' => null,
         ];
-    }
-
-    private function assertSupportedTimeframe(string $timeframe): void
-    {
-        if (BacktestTimeframe::tryFrom($timeframe) === null) {
-            throw new InvalidArgumentException(sprintf(
-                'Unsupported timeframe "%s". Allowed: %s.',
-                $timeframe,
-                implode(', ', BacktestTimeframe::values())
-            ));
-        }
     }
 }

@@ -57,6 +57,8 @@ final class ModelLogObserver
                 continue;
             }
 
+            $value = $this->maskSecret($model, $attribute, $value);
+
             ModelLog::create([
                 'loggable_type' => get_class($model),
                 'loggable_id' => $model->getKey(),
@@ -156,6 +158,9 @@ final class ModelLogObserver
                 continue;
             }
 
+            $oldRawValue = $this->maskSecret($model, $attribute, $oldRawValue);
+            $newRawValue = $this->maskSecret($model, $attribute, $newRawValue);
+
             ModelLog::create([
                 'loggable_type' => get_class($model),
                 'loggable_id' => $model->getKey(),
@@ -199,6 +204,19 @@ final class ModelLogObserver
 
         // All other types (string, int, float, bool, null) can be stored directly
         return $value;
+    }
+
+    /**
+     * A hidden column holds a credential. The history shows that it changed,
+     * never what it was: a rotated key must not live on here.
+     */
+    private function maskSecret(BaseModel $model, string $attribute, mixed $value): mixed
+    {
+        if ($value === null || ! in_array($attribute, $model->getHidden(), true)) {
+            return $value;
+        }
+
+        return '[masked]';
     }
 
     private function shouldSkipLogging(BaseModel $model, string $attribute, mixed $oldValue, mixed $newValue): bool

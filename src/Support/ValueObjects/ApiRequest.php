@@ -10,9 +10,9 @@ final class ApiRequest
 
     public string $path;
 
-    public ?ApiProperties $properties;
+    public ApiProperties $properties;
 
-    public function __construct(?string $method = null, ?string $path = null, ?ApiProperties $properties = null)
+    public function __construct(string $method, string $path, ?ApiProperties $properties = null)
     {
         $this->method = $method;
         $this->path = $path;

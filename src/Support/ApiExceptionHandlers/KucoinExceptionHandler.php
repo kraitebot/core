@@ -9,6 +9,7 @@ use Illuminate\Support\Carbon;
 use Kraite\Core\Abstracts\BaseExceptionHandler;
 use Kraite\Core\Concerns\ApiExceptionHelpers;
 use Kraite\Core\Support\Throttlers\KucoinThrottler;
+use Psr\Http\Message\RequestInterface;
 use Psr\Http\Message\ResponseInterface;
 use Throwable;
 
@@ -305,6 +306,31 @@ final class KucoinExceptionHandler extends BaseExceptionHandler
         }
 
         return $data;
+    }
+
+    /**
+     * KuCoin can report a failure inside an HTTP 200 answer, with a "code"
+     * other than 200000. Convert those answers into RequestExceptions so they
+     * follow the normal error handling.
+     *
+     * @throws RequestException
+     */
+    public function shouldThrowExceptionFromHTTP200(ResponseInterface $response, RequestInterface $request): void
+    {
+        $payload = json_decode((string) $response->getBody(), associative: true);
+        $response->getBody()->rewind();
+
+        if (! is_array($payload) || ! isset($payload['code']) || (string) $payload['code'] === '200000') {
+            return;
+        }
+
+        $message = is_string($payload['msg'] ?? null) ? $payload['msg'] : 'Unknown KuCoin API error';
+
+        throw new RequestException(
+            "KuCoin API error (code {$payload['code']}): {$message}",
+            $request,
+            $response
+        );
     }
 
     /**

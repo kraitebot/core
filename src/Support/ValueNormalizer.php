@@ -4,7 +4,7 @@ declare(strict_types=1);
 
 namespace Kraite\Core\Support;
 
-use Carbon\Carbon;
+use Carbon\CarbonInterface;
 
 /**
  * Centralized value comparison for detecting semantic equality.
@@ -65,7 +65,7 @@ final class ValueNormalizer
         }
 
         // STRATEGY 4: Both Carbon instances? Compare timestamps
-        if ($oldValue instanceof Carbon && $newValue instanceof Carbon) {
+        if ($oldValue instanceof CarbonInterface && $newValue instanceof CarbonInterface) {
             return $oldValue->equalTo($newValue);
         }
 

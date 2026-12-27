@@ -182,13 +182,7 @@ final class OrderExchangeOperations
     {
         $apiResponse = $this->apiQueryDefault();
 
-        if (($apiResponse->result['status'] ?? '') === 'NOT_FOUND') {
-            Log::channel('jobs')->warning('[ORDER-SYNC] NOT_FOUND on sync — leaving DB status untouched', [
-                'order_id' => $this->order->id,
-                'db_status' => $this->order->status,
-                'exchange_order_id' => $this->order->exchange_order_id,
-            ]);
-
+        if ($this->isUnknownToExchange($apiResponse)) {
             return $apiResponse;
         }
 
@@ -346,6 +340,10 @@ final class OrderExchangeOperations
     {
         $apiResponse = $this->apiQueryAlgo();
 
+        if ($this->isUnknownToExchange($apiResponse)) {
+            return $apiResponse;
+        }
+
         $this->updateSyncedAttributes([
             'status' => $apiResponse->result['status'],
             'quantity' => $this->resolveSyncedQuantity($apiResponse->result['quantity'] ?? null),
@@ -380,6 +378,10 @@ final class OrderExchangeOperations
     public function apiSyncStopOrder(): ApiResponse
     {
         $apiResponse = $this->apiQueryStopOrder();
+
+        if ($this->isUnknownToExchange($apiResponse)) {
+            return $apiResponse;
+        }
 
         $this->updateSyncedAttributes([
             'status' => $apiResponse->result['status'],
@@ -507,6 +509,10 @@ final class OrderExchangeOperations
             $apiResponse = $this->apiQueryPlanOrderHistory();
         }
 
+        if ($this->isUnknownToExchange($apiResponse)) {
+            return $apiResponse;
+        }
+
         $this->updateSyncedAttributes([
             'status' => $apiResponse->result['status'],
             'quantity' => $this->resolveSyncedQuantity($apiResponse->result['quantity'] ?? null),
@@ -625,6 +631,24 @@ final class OrderExchangeOperations
         }
 
         return api_format_quantity((string) $incoming, $this->order->position->exchangeSymbol);
+    }
+
+    /**
+     * NOT_FOUND is a lookup result, never an order status.
+     */
+    private function isUnknownToExchange(ApiResponse $apiResponse): bool
+    {
+        if (($apiResponse->result['status'] ?? '') !== 'NOT_FOUND') {
+            return false;
+        }
+
+        Log::channel('jobs')->warning('[ORDER-SYNC] NOT_FOUND on sync — leaving DB status untouched', [
+            'order_id' => $this->order->id,
+            'db_status' => $this->order->status,
+            'exchange_order_id' => $this->order->exchange_order_id,
+        ]);
+
+        return true;
     }
 
     /**

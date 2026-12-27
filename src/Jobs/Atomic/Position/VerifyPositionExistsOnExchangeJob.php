@@ -30,7 +30,7 @@ use UnexpectedValueException;
  *
  * Decision:
  * - Position GONE → dispatches ClosePositionJob (position was closed externally/manually)
- * - Position EXISTS → dispatches ReplacePositionOrdersJob (orders need recreation)
+ * - Position EXISTS → dispatches SmartReplaceOrdersJob (orders need recreation)
  */
 final class VerifyPositionExistsOnExchangeJob extends BaseQueueableJob
 {

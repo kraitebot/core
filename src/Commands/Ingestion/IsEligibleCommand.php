@@ -171,6 +171,14 @@ final class IsEligibleCommand extends BaseCommand
     }
 
     /**
+     * A person runs this command to read its answer, so it always prints.
+     */
+    protected function shouldOutput(): bool
+    {
+        return true;
+    }
+
+    /**
      * Search CoinMarketCap for tokens matching the given symbol.
      *
      * Queries the CoinMarketCap API and filters results to only include exact symbol matches.

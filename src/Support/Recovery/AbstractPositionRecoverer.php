@@ -4,13 +4,16 @@ declare(strict_types=1);
 
 namespace Kraite\Core\Support\Recovery;
 
+use Closure;
 use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Str;
 use Kraite\Core\Models\Account;
 use Kraite\Core\Models\ExchangeSymbol;
 use Kraite\Core\Models\Order;
 use Kraite\Core\Models\Position;
 use Kraite\Core\Support\Math;
+use RuntimeException;
 use Throwable;
 
 /**
@@ -71,6 +74,9 @@ abstract class AbstractPositionRecoverer
      * the rule entirely while keeping the accessor final and stable.
      */
     protected bool $untested = false;
+
+    /** Set when an order or fill query failed, so an empty list is no proof. */
+    protected bool $orderListingFailed = false;
 
     public function __construct(
         protected Account $account,
@@ -147,6 +153,7 @@ abstract class AbstractPositionRecoverer
                 $this->report->warning(
                     "Account #{$this->account->id} — position {$symbol} reconcile failed: {$e->getMessage()}"
                 );
+                $this->report->positionsFailed++;
                 $this->report->line("    ✗ {$symbol}: {$e->getMessage()}");
             }
         }
@@ -233,7 +240,19 @@ abstract class AbstractPositionRecoverer
             return;
         }
 
+        if ($this->account->allow_other_positions && ! $this->belongsToBot($exchangePosition, $exchangeSymbol, $direction)) {
+            $this->report->positionsSkipped++;
+            $this->report->warning(
+                "Account #{$this->account->id} — {$tradingPair} {$direction} was not recovered: the account is shared with its owner and no open order of this position was placed by Kraite. Check it by hand."
+            );
+            $this->report->line("    ⚠ {$tradingPair} {$direction}: treated as the owner's position on a shared account, skipped");
+
+            return;
+        }
+
         $position = $this->createPositionFromExchange($exchangePosition, $exchangeSymbol, $direction);
+
+        $this->reconcileOrders($position, $exchangePosition);
 
         $this->report->positionsCreated++;
         $this->report->line(sprintf(
@@ -247,12 +266,42 @@ abstract class AbstractPositionRecoverer
             $position->leverage ?? '?',
         ));
 
-        $this->reconcileOrders($position, $exchangePosition);
-
         // Back-calc TP/SL percentages once orders are in place. Done
         // after order reconciliation so the TP/SL prices are visible
         // through the relation and we don't re-fetch.
         $this->backCalculatePercentages($position);
+    }
+
+    /**
+     * On an account that the owner trades as well, an unknown position is
+     * the owner's, unless an open order on it carries an id in Kraite's
+     * format. Kraite names every order with a UUID; the exchange's own
+     * apps use other forms.
+     */
+    protected function belongsToBot(array $exchangePosition, ExchangeSymbol $exchangeSymbol, string $direction): bool
+    {
+        $position = new Position([
+            'account_id' => $this->account->id,
+            'exchange_symbol_id' => $exchangeSymbol->id,
+            'parsed_trading_pair' => $exchangePosition['symbol'] ?? null,
+            'direction' => $direction,
+        ]);
+
+        $this->orderListingFailed = false;
+
+        foreach ($this->fetchOpenOrders($position, $exchangePosition) as $order) {
+            foreach (['clientOrderId', 'clientAlgoId', 'clientOid', 'orderLinkId'] as $key) {
+                if (Str::isUuid($order[$key] ?? null)) {
+                    return true;
+                }
+            }
+        }
+
+        if ($this->orderListingFailed) {
+            throw new RuntimeException('its open orders could not be read, so its owner is unknown');
+        }
+
+        return false;
     }
 
     /**
@@ -314,8 +363,21 @@ abstract class AbstractPositionRecoverer
      */
     protected function reconcileOrders(Position $position, array $exchangePosition): void
     {
+        $this->orderListingFailed = false;
+
         $openOrders = $this->fetchOpenOrders($position, $exchangePosition);
         $fills = $this->fetchHistoricalFills($position, $exchangePosition);
+
+        // An order missing from a failed list may be live. Recording it as
+        // ended from its fills would let the bot place a second one. A new
+        // position is not rebuilt at all; one already on file keeps its orders.
+        if ($this->orderListingFailed) {
+            if ($position->wasRecentlyCreated) {
+                throw new RuntimeException('its orders could not be read completely');
+            }
+
+            $fills = array_filter($fills, static fn (array $fill): bool => ($fill['_localStatus'] ?? null) !== 'CANCELLED');
+        }
 
         $newCount = 0;
 
@@ -366,19 +428,34 @@ abstract class AbstractPositionRecoverer
         // same id. Bitget UTA is the exception within one position: its
         // combined full-position TP/SL strategy has one exchange ID but two
         // local logical rows, distinguished by type.
-        $exists = Order::query()
+        $existingTypes = Order::query()
             ->where('position_id', $position->id)
             ->where('exchange_order_id', $exchangeOrderId)
-            ->where('type', $attributes['type'])
-            ->exists();
+            ->pluck('type');
 
-        if ($exists) {
+        $protectiveTypes = ['PROFIT-LIMIT', 'PROFIT-MARKET', 'STOP-MARKET'];
+        $isOtherHalfOfStrategy = in_array($attributes['type'], $protectiveTypes, true)
+            && $existingTypes->every(static fn (string $type): bool => $type !== $attributes['type'] && in_array($type, $protectiveTypes, true));
+
+        if ($existingTypes->isNotEmpty() && ! $isOtherHalfOfStrategy) {
             $this->report->ordersSkipped++;
+
+            if ($isFilled) {
+                Order::query()
+                    ->where('position_id', $position->id)
+                    ->where('exchange_order_id', $exchangeOrderId)
+                    ->first()
+                    ?->recordFilledQuantity((string) $attributes['quantity']);
+            }
 
             return false;
         }
 
         $order = Order::createForPosition($attributes);
+
+        if ($isFilled) {
+            $order->recordFilledQuantity((string) $attributes['quantity']);
+        }
 
         $this->report->line(sprintf(
             '      %s order #%s: type=%s status=%s side=%s qty=%s price=%s',
@@ -535,6 +612,146 @@ abstract class AbstractPositionRecoverer
     }
 
     /**
+     * One row per exchange order that built the open position, from its
+     * individual fills: total quantity, quantity-weighted average price and
+     * the time of the last fill.
+     *
+     * A position has one MARKET entry; every later entry is a ladder order.
+     * Only Binance names the original type, through $typeOf. An order on the
+     * closing side has ended while the position stayed open: it is recorded
+     * as cancelled with its executed quantity, so that it neither looks like
+     * a finished exit nor blocks a new one. A closing order that is still
+     * live was recovered before from the open orders.
+     *
+     * @param  array<int, array<string, mixed>>  $fills
+     * @param  array{id: list<string>, qty: list<string>, price: list<string>, time: list<string>}  $fields  names per value, first match wins
+     * @param  Closure(array<string, mixed>): bool  $isEntry
+     * @param  (Closure(string): string)|null  $typeOf  local type per order id
+     * @return list<array{orderId: string, side: string, qty: string, price: string, time: int, type: string, status: string, first: array<string, mixed>}>
+     */
+    protected function ordersFromFills(array $fills, string $positionQuantity, array $fields, Closure $isEntry, ?Closure $typeOf = null): array
+    {
+        $orders = [];
+
+        foreach ($this->fillsOfOpenPosition($fills, (float) $positionQuantity, $fields, $isEntry) as $fill) {
+            $orderId = self::firstField($fill, $fields['id'], '');
+            if ($orderId === '') {
+                continue;
+            }
+
+            $quantity = self::firstField($fill, $fields['qty'], '0');
+            $orders[$orderId] ??= [
+                'orderId' => $orderId,
+                'side' => mb_strtoupper((string) ($fill['side'] ?? '')),
+                'qty' => '0',
+                'cost' => '0',
+                'time' => 0,
+                'first' => $fill,
+            ];
+            $orders[$orderId]['qty'] = bcadd($orders[$orderId]['qty'], $quantity, 8);
+            $orders[$orderId]['cost'] = bcadd($orders[$orderId]['cost'], bcmul(self::firstField($fill, $fields['price'], '0'), $quantity, 8), 8);
+            $orders[$orderId]['time'] = max($orders[$orderId]['time'], (int) self::firstField($fill, $fields['time'], '0'));
+        }
+
+        usort($orders, static fn (array $a, array $b): int => $a['time'] <=> $b['time']);
+
+        $hasMarketEntry = false;
+        foreach ($orders as &$order) {
+            $order['price'] = Math::gt($order['qty'], '0') ? bcdiv($order['cost'], $order['qty'], 8) : '0';
+            unset($order['cost']);
+
+            $knownType = $typeOf === null ? null : $typeOf($order['orderId']);
+
+            if ($isEntry($order['first'])) {
+                $order['type'] = $knownType ?? ($hasMarketEntry ? 'LIMIT' : 'MARKET');
+                $order['status'] = 'FILLED';
+                $hasMarketEntry = true;
+            } else {
+                $order['type'] = match ($knownType) {
+                    'LIMIT' => 'PROFIT-LIMIT',
+                    'MARKET', null => 'MARKET-CANCEL',
+                    default => $knownType,
+                };
+                $order['status'] = 'CANCELLED';
+            }
+        }
+        unset($order);
+
+        return $orders;
+    }
+
+    /**
+     * The fills that built the open position. Walking back in time, an entry
+     * fill makes the position smaller and a closing fill makes it larger.
+     * Where the size reaches zero the position was born; earlier fills
+     * belong to closed positions on the same symbol.
+     *
+     * @param  array<int, array<string, mixed>>  $fills
+     * @param  array{id: list<string>, qty: list<string>, price: list<string>, time: list<string>}  $fields
+     * @param  Closure(array<string, mixed>): bool  $isEntry
+     * @return list<array<string, mixed>>
+     */
+    protected function fillsOfOpenPosition(array $fills, float $positionQuantity, array $fields, Closure $isEntry): array
+    {
+        if ($positionQuantity <= 0.0) {
+            return array_values($fills);
+        }
+
+        usort($fills, static fn (array $a, array $b): int => (int) self::firstField($b, $fields['time'], '0') <=> (int) self::firstField($a, $fields['time'], '0'));
+
+        $running = $positionQuantity;
+        $kept = [];
+
+        foreach ($fills as $fill) {
+            if ($running <= 1e-9) {
+                break;
+            }
+
+            $kept[] = $fill;
+            $quantity = (float) self::firstField($fill, $fields['qty'], '0');
+            $running += $isEntry($fill) ? -$quantity : $quantity;
+        }
+
+        return $kept;
+    }
+
+    /**
+     * @param  array<string, mixed>  $row
+     * @param  list<string>  $names
+     */
+    protected static function firstField(array $row, array $names, string $default): string
+    {
+        foreach ($names as $name) {
+            if (isset($row[$name])) {
+                return (string) $row[$name];
+            }
+        }
+
+        return $default;
+    }
+
+    /** Whether a fill on this side of the book opens or grows the position. */
+    protected function isEntrySide(array $fill, string $direction): bool
+    {
+        return mb_strtoupper((string) ($fill['side'] ?? '')) === ($direction === 'SHORT' ? 'SELL' : 'BUY');
+    }
+
+    /** Exchange time in seconds, milliseconds or finer, as a local date. */
+    protected static function exchangeTime(mixed $raw): ?string
+    {
+        if (empty($raw)) {
+            return null;
+        }
+
+        $seconds = (int) $raw;
+        while ($seconds > 9_999_999_999) {
+            $seconds = intdiv($seconds, 1000);
+        }
+
+        return date('Y-m-d H:i:s', $seconds);
+    }
+
+    /**
      * Weighted-average price across a collection of FILLED entry-side
      * orders. Used as the proxy for the exchange's current
      * `breakEvenPrice` when reconstructing percentages — the exchange
@@ -603,12 +820,7 @@ abstract class AbstractPositionRecoverer
 
         foreach ($candidates as $key) {
             if (! empty($exchangePosition[$key])) {
-                $ts = (int) $exchangePosition[$key];
-                // Normalise ms → s if necessary (millisecond timestamps
-                // since 2001 always exceed 32-bit-second's max).
-                $seconds = $ts > 9_999_999_999 ? intdiv($ts, 1000) : $ts;
-
-                return date('Y-m-d H:i:s', $seconds);
+                return self::exchangeTime($exchangePosition[$key]);
             }
         }
 

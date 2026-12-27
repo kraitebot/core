@@ -21,11 +21,17 @@ final class RecoveryReport
 
     public int $accountsSkipped = 0;
 
+    /** Accounts whose rebuild broke. They count as skipped as well. */
+    public int $accountsFailed = 0;
+
     public int $positionsCreated = 0;
 
     public int $positionsUpdated = 0;
 
     public int $positionsSkipped = 0;
+
+    /** Open exchange positions whose rebuild broke and that nobody manages. */
+    public int $positionsFailed = 0;
 
     public int $ordersCreated = 0;
 

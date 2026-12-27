@@ -22,9 +22,9 @@ use Throwable;
  * Hourly job that computes the Black Swan Composite Score (BSCS) from
  * 1h klines on BTC + 4 reference alts (ETH/SOL/BNB/XRP), persists a
  * snapshot, and denormalises the latest score onto the `kraite`
- * singleton. Phase 1 does NOT touch trading flow — `bscs_block_active`
- * is set per the band logic but `HasTradingGuards` doesn't read it
- * yet.
+ * singleton. It does NOT touch trading flow: a pause is started by
+ * AnalyseBscsJob or DetectMarketShockJob through `bscs_cooldown_until`,
+ * and `bscs_block_active` only shows whether one is running.
  *
  * @see ~/docs/kraite/black-swan-logic.md
  * @see RegimeCalculator
@@ -129,7 +129,7 @@ final class ComputeMarketRegimeJob extends BaseQueueableJob
             ],
         ]);
 
-        $this->updateKraiteSingleton($score, $band, $computedAt);
+        $this->updateKraiteSingleton($score, $band, $this->pricedUntil($btcBars)->min($computedAt));
 
         try {
             Kraite::find(1)?->modelLog('bscs_recompute', [
@@ -227,27 +227,38 @@ final class ComputeMarketRegimeJob extends BaseQueueableJob
         return $resolved;
     }
 
-    private function updateKraiteSingleton(int $score, RegimeBand $band, CarbonImmutable $computedAt): void
+    /**
+     * End of the newest BTC candle. The freshness gate must see the age of
+     * the prices behind a score, not the time of the calculation: when the
+     * candle feed stops, the hourly run keeps producing the same old score.
+     *
+     * @param  non-empty-list<array{timestamp: int}>  $btcBars
+     */
+    private function pricedUntil(array $btcBars): CarbonImmutable
+    {
+        return CarbonImmutable::createFromTimestamp(end($btcBars)['timestamp'], config('app.timezone'))
+            ->startOfHour()
+            ->addHour();
+    }
+
+    private function updateKraiteSingleton(int $score, RegimeBand $band, CarbonImmutable $syncedAt): void
     {
         $kraite = Kraite::find(1);
         if ($kraite === null) {
             return;
         }
 
-        // Phase 1 invariant: bscs_block_active stays FALSE.
-        //
-        // The 4-week observation window per spec requires the gate to be
-        // observed but never enforced — operators read the dashboard, eyeball
-        // the score against actual market regime, and tune thresholds before
-        // any flag flips trading flow off. Open-blocking is now driven by
-        // the bscs_cooldown_until cooldown (armed by AnalyseBscsJob) and
-        // read by HasTradingGuards::canOpenPositions(); there is no
-        // operator override (removed Phase 3).
+        // The score alone never pauses trading. A pause is driven by
+        // bscs_cooldown_until (armed by AnalyseBscsJob and
+        // DetectMarketShockJob) and read by
+        // HasTradingGuards::canOpenPositions(); there is no operator
+        // override (removed Phase 3). bscs_block_active only shows whether
+        // that pause is running; no decision reads it.
         $kraite->updateSaving([
             'bscs_score' => $score,
             'bscs_band' => $band->value,
-            'bscs_synced_at' => $computedAt,
-            'bscs_block_active' => false,
+            'bscs_synced_at' => $syncedAt,
+            'bscs_block_active' => $kraite->bscs_cooldown_until?->isFuture() ?? false,
         ]);
     }
 }

@@ -6,6 +6,7 @@ namespace Kraite\Core\Support\ApiDataMappers\Kucoin\ApiRequests;
 
 use GuzzleHttp\Psr7\Response;
 use Kraite\Core\Models\ApiSystem;
+use Kraite\Core\Support\Math;
 use Kraite\Core\Support\ValueObjects\ApiProperties;
 
 trait MapsExchangeInformationQuery
@@ -110,12 +111,12 @@ trait MapsExchangeInformationQuery
                 $symbol = $contract['symbol'] ?? '';
 
                 // Calculate precision from tickSize
-                $tickSize = $contract['tickSize'] ?? 0.01;
-                $pricePrecision = $this->calculatePrecisionFromStep((string) $tickSize);
+                $tickSize = $this->plainDecimal($contract['tickSize'] ?? 0.01);
+                $pricePrecision = $this->calculatePrecisionFromStep($tickSize);
 
                 // Quantity precision from lotSize
-                $lotSize = $contract['lotSize'] ?? 1;
-                $quantityPrecision = $this->calculatePrecisionFromStep((string) $lotSize);
+                $lotSize = $this->plainDecimal($contract['lotSize'] ?? 1);
+                $quantityPrecision = $this->calculatePrecisionFromStep($lotSize);
 
                 return [
                     'pair' => $symbol,
@@ -125,14 +126,14 @@ trait MapsExchangeInformationQuery
                     // and downstream consumers accept the string form
                     // unchanged, and skipping the float cast keeps full
                     // precision on KuCoin's high-decimal lot multipliers.
-                    'tickSize' => (string) $tickSize,
+                    'tickSize' => $tickSize,
                     'minPrice' => null,
-                    'maxPrice' => isset($contract['maxPrice']) ? (string) $contract['maxPrice'] : null,
+                    'maxPrice' => isset($contract['maxPrice']) ? $this->plainDecimal($contract['maxPrice']) : null,
                     'minNotional' => null,
 
                     // KuCoin-specific: lot size and multiplier for min order calculation
-                    'kucoinLotSize' => isset($contract['lotSize']) ? (string) $contract['lotSize'] : null,
-                    'kucoinMultiplier' => isset($contract['multiplier']) ? (string) $contract['multiplier'] : null,
+                    'kucoinLotSize' => isset($contract['lotSize']) ? $lotSize : null,
+                    'kucoinMultiplier' => isset($contract['multiplier']) ? $this->plainDecimal($contract['multiplier']) : null,
 
                     // Status and contract information
                     'status' => ($contract['status'] ?? '') === 'Open' ? 'Trading' : 'Break',
@@ -150,6 +151,23 @@ trait MapsExchangeInformationQuery
                 ];
             })
             ->toArray();
+    }
+
+    /**
+     * KuCoin sends JSON numbers, and PHP prints a small one as "1.0E-7",
+     * which the decimal arithmetic downstream refuses.
+     */
+    private function plainDecimal(string|int|float $number): string
+    {
+        $text = (string) $number;
+
+        if (stripos($text, 'e') === false) {
+            return $text;
+        }
+
+        $plain = Math::add($text, '0', 16);
+
+        return str_contains($plain, '.') ? rtrim(rtrim($plain, '0'), '.') : $plain;
     }
 
     /**

@@ -8,12 +8,14 @@ use Illuminate\Support\Facades\Log;
 use Kraite\Core\Models\Kraite;
 use Kraite\Core\Support\FreezeMode;
 use Kraite\Core\Support\NotificationService;
+use Kraite\Core\Support\SecretMasker;
 use Ratchet\Client\Connector;
 use Ratchet\Client\WebSocket;
 use Ratchet\RFC6455\Messaging\Frame;
 use React\Dns\Resolver\Factory as DnsResolverFactory;
 use React\EventLoop\Loop;
 use React\EventLoop\LoopInterface;
+use React\EventLoop\TimerInterface;
 use React\Socket\Connector as SocketConnector;
 use Throwable;
 
@@ -164,6 +166,14 @@ abstract class BaseWebsocketClient
     private bool $watchdogStarted = false;
 
     /**
+     * Periodic timers of this client. The loop is shared by every client in
+     * the process, so a closed client must take its own timers with it.
+     *
+     * @var list<TimerInterface>
+     */
+    private array $watchdogTimers = [];
+
+    /**
      * Reconnect cancellation flag.
      *
      * Default `true`: the close → reconnect chain is the project's
@@ -243,6 +253,11 @@ abstract class BaseWebsocketClient
         // close-event handler skips the reconnect.
         $this->shouldReconnect = false;
 
+        foreach ($this->watchdogTimers as $timer) {
+            $this->loop->cancelTimer($timer);
+        }
+        $this->watchdogTimers = [];
+
         if ($this->wsConnection === null) {
             return;
         }
@@ -321,12 +336,19 @@ abstract class BaseWebsocketClient
 
         $this->createWSConnection($url)->then(
             function (WebSocket $conn) use ($callback, $url) {
+                // close() ran while this connection was still being set up.
+                if (! $this->shouldReconnect) {
+                    $conn->close();
+
+                    return;
+                }
+
                 $this->wsConnection = $conn;
                 $this->connectedAt = microtime(true);
                 $this->lastFrameAt = microtime(true);
                 $this->framesReceived = 0;
 
-                Log::channel('jobs')->info('[WEBSOCKET] Connected', ['url' => $url]);
+                Log::channel('jobs')->info('[WEBSOCKET] Connected', ['url' => SecretMasker::maskUrls($url)]);
 
                 // Auto-pong on every incoming ping + a periodic pong every
                 // 15 minutes so idle connections don't get dropped by the
@@ -391,7 +413,7 @@ abstract class BaseWebsocketClient
                     Log::channel('jobs')->warning(
                         '[WEBSOCKET] Connection closed',
                         [
-                            'url' => $url,
+                            'url' => SecretMasker::maskUrls($url),
                             'uptime_seconds' => round(microtime(true) - $this->connectedAt, 2),
                             'frames_received' => $this->framesReceived,
                         ]
@@ -412,7 +434,7 @@ abstract class BaseWebsocketClient
                     if (! $this->shouldReconnect) {
                         Log::channel('jobs')->info(
                             '[WEBSOCKET] Reconnect skipped — intentional close',
-                            ['url' => $url]
+                            ['url' => SecretMasker::maskUrls($url)]
                         );
 
                         return;
@@ -424,7 +446,7 @@ abstract class BaseWebsocketClient
             function ($e) use ($url, $callback) {
                 Log::channel('jobs')->error(
                     '[WEBSOCKET] Could not connect',
-                    ['url' => $url, 'error' => $e->getMessage()]
+                    ['url' => SecretMasker::maskUrls($url), 'error' => SecretMasker::maskUrls($e->getMessage())]
                 );
 
                 if (isset($callback['error']) && is_callable($callback['error'])) {
@@ -438,7 +460,7 @@ abstract class BaseWebsocketClient
                 if (! $this->shouldReconnect) {
                     Log::channel('jobs')->info(
                         '[WEBSOCKET] Reconnect skipped — intentional close (during connect failure)',
-                        ['url' => $url]
+                        ['url' => SecretMasker::maskUrls($url)]
                     );
 
                     return;
@@ -465,7 +487,7 @@ abstract class BaseWebsocketClient
      * the IPv6 path returns NODATA, which Pawl's race logic still waits
      * on briefly — pure overhead on every reconnect.
      */
-    private function createWSConnection(string $url)
+    protected function createWSConnection(string $url)
     {
         FreezeMode::assertExternalTrafficAllowed('WebSocket connection');
 
@@ -494,7 +516,7 @@ abstract class BaseWebsocketClient
 
         Log::channel('jobs')->warning(
             '[WEBSOCKET] Reconnecting',
-            ['url' => $url, 'delay_seconds' => $delay, 'attempt' => $this->reconnectAttempt + 1]
+            ['url' => SecretMasker::maskUrls($url), 'delay_seconds' => $delay, 'attempt' => $this->reconnectAttempt + 1]
         );
 
         // Storm escalation: once we've burned through the threshold
@@ -509,7 +531,7 @@ abstract class BaseWebsocketClient
                     user: Kraite::admin(),
                     canonical: 'websocket_reconnect_storm',
                     referenceData: [
-                        'url' => $url,
+                        'url' => SecretMasker::maskUrls($url),
                         'attempts' => $this->reconnectAttempt,
                         'threshold' => $this->reconnectStormThreshold,
                     ],
@@ -539,7 +561,7 @@ abstract class BaseWebsocketClient
             if (! $this->shouldReconnect) {
                 Log::channel('jobs')->info(
                     '[WEBSOCKET] Deferred reconnect cancelled — intentional close ran while timer was pending',
-                    ['url' => $url]
+                    ['url' => SecretMasker::maskUrls($url)]
                 );
 
                 return;
@@ -575,7 +597,7 @@ abstract class BaseWebsocketClient
         // fires reconnect(). This is the defence against the "TCP is
         // open but the server stopped talking" zombie scenario that
         // froze the Binance daemon on 2026-04-24.
-        $this->loop->addPeriodicTimer($this->watchdogCheckIntervalSeconds, function () use ($url) {
+        $this->watchdogTimers[] = $this->loop->addPeriodicTimer($this->watchdogCheckIntervalSeconds, function () use ($url) {
             if (FreezeMode::isActive()) {
                 $this->close();
                 $this->loop->stop();
@@ -594,7 +616,7 @@ abstract class BaseWebsocketClient
                 Log::channel('jobs')->error(
                     '[WEBSOCKET] No data frame within self-exit window — stopping loop for supervisor respawn',
                     [
-                        'url' => $url,
+                        'url' => SecretMasker::maskUrls($url),
                         'seconds_since_last_data_frame' => (int) round(microtime(true) - $this->lastDataFrameAt),
                         'threshold' => $this->noDataSelfExitSeconds,
                     ]
@@ -617,7 +639,7 @@ abstract class BaseWebsocketClient
             Log::channel('jobs')->warning(
                 '[WEBSOCKET] Idle timeout — forcing reconnect',
                 [
-                    'url' => $url,
+                    'url' => SecretMasker::maskUrls($url),
                     'idle_seconds' => round($idleFor, 2),
                     'threshold' => $this->idleTimeoutSeconds,
                     'frames_received' => $this->framesReceived,
@@ -629,7 +651,7 @@ abstract class BaseWebsocketClient
                     user: Kraite::admin(),
                     canonical: 'websocket_reconnect_triggered',
                     referenceData: [
-                        'url' => $url,
+                        'url' => SecretMasker::maskUrls($url),
                         'idle_seconds' => (int) round($idleFor),
                         'frames_received' => $this->framesReceived,
                         'uptime_seconds' => (int) round(microtime(true) - $this->connectedAt),
@@ -651,7 +673,7 @@ abstract class BaseWebsocketClient
 
         // Heartbeat log. Skipped while disconnected — the reconnect path
         // already logs state transitions, no need to echo silence.
-        $this->loop->addPeriodicTimer($this->heartbeatLogSeconds, function () {
+        $this->watchdogTimers[] = $this->loop->addPeriodicTimer($this->heartbeatLogSeconds, function () {
             if ($this->wsConnection === null) {
                 return;
             }
@@ -669,7 +691,7 @@ abstract class BaseWebsocketClient
         // Self-initiated pong every 15 minutes so a perfectly-silent
         // server-side sweep doesn't drop us.  Reads $this->wsConnection
         // dynamically so a reconnect-replaced connection just takes over.
-        $this->loop->addPeriodicTimer(900, function () {
+        $this->watchdogTimers[] = $this->loop->addPeriodicTimer(900, function () {
             if ($this->wsConnection === null) {
                 return;
             }

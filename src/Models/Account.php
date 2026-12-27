@@ -15,7 +15,6 @@ use Kraite\Core\Concerns\Account\HasAccessors;
 use Kraite\Core\Concerns\Account\HasCollections;
 use Kraite\Core\Concerns\Account\HasGetters;
 use Kraite\Core\Concerns\Account\HasScopes;
-use Kraite\Core\Concerns\Account\HasStatuses;
 use Kraite\Core\Concerns\Account\HasTokenDiscovery;
 use Kraite\Core\Concerns\Account\InteractsWithApis;
 use Kraite\Core\Database\Factories\AccountFactory;
@@ -71,7 +70,6 @@ final class Account extends BaseModel
     use HasFactory;
     use HasGetters;
     use HasScopes;
-    use HasStatuses;
     use HasTokenDiscovery;
     use InteractsWithApis;
     use SoftDeletes;
@@ -121,6 +119,8 @@ final class Account extends BaseModel
      * path (`api_request_logs.payload` carrying the model JSON).
      */
     protected $hidden = [
+        'credentials',
+        'credentials_testing',
         'binance_api_key',
         'binance_api_secret',
         'bybit_api_key',

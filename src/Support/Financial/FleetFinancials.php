@@ -10,6 +10,7 @@ use Kraite\Core\Enums\ProjectionFormat;
 use Kraite\Core\Enums\ProjectionScenario;
 use Kraite\Core\Models\Account;
 use Kraite\Core\Models\AccountIncome;
+use Kraite\Core\Support\Financial\Concerns\MeasuresDailyReturns;
 
 /**
  * Cross-account ("fleet") financial calculator. Treats every live
@@ -38,6 +39,8 @@ use Kraite\Core\Models\AccountIncome;
  */
 final class FleetFinancials
 {
+    use MeasuresDailyReturns;
+
     private const SCALE = 8;
 
     /** @var Collection<int, Account> */
@@ -135,28 +138,6 @@ final class FleetFinancials
         }
 
         return $found ? $sum : null;
-    }
-
-    /**
-     * Fleet realized delta — sum of trade PnL across every cleanly-
-     * closed position in the window for accounts in the fleet.
-     * Returns null when zero clean closes occurred (caller decides
-     * whether to render "0" or "—").
-     */
-    public function realizedDelta(Window $window): ?string
-    {
-        $perDay = $this->dailyTradePnl($window);
-
-        if ($perDay === []) {
-            return null;
-        }
-
-        $sum = '0';
-        foreach ($perDay as $delta) {
-            $sum = bcadd($sum, $delta, self::SCALE);
-        }
-
-        return $sum;
     }
 
     /**
@@ -292,78 +273,6 @@ final class FleetFinancials
     }
 
     /**
-     * Per-day fleet pct map — `fleetTradePnl / fleetOpeningWalletThatDay`.
-     * The denominator tracks the fleet's real capital day by day, so a
-     * deposit into any account is absorbed by the rate instead of
-     * inflating it. Days without clean closes — or without a wallet
-     * anchor — are absent from the map.
-     *
-     * @return array<string, string> YYYY-MM-DD → decimal pct.
-     */
-    public function dailyPercentages(Window $window): array
-    {
-        $anchors = $this->dailyStartWallets($window);
-
-        $out = [];
-        foreach ($this->dailyTradePnl($window) as $day => $delta) {
-            $anchor = $anchors[$day] ?? null;
-
-            if ($anchor === null || bccomp($anchor, '0', self::SCALE) <= 0) {
-                continue;
-            }
-
-            $out[$day] = bcdiv($delta, $anchor, self::SCALE);
-        }
-
-        return $out;
-    }
-
-    /**
-     * Fleet-level worst / best / midpoint profitable daily percentages,
-     * derived from the aggregated daily series. Losing and break-even
-     * fleet days remain part of realized performance, but do not become
-     * forward-growth assumptions. Same shape as
-     * `AccountFinancials::scenarios()`.
-     *
-     * @return array{
-     *     pessimistic_pct: ?string,
-     *     neutral_pct: ?string,
-     *     optimistic_pct: ?string,
-     *     days_observed: int,
-     * }
-     */
-    public function scenarios(Window $window): array
-    {
-        $pcts = array_filter(
-            $this->dailyPercentages($window),
-            static fn (string $pct): bool => bccomp($pct, '0', self::SCALE) > 0,
-        );
-
-        if ($pcts === []) {
-            return [
-                'pessimistic_pct' => null,
-                'neutral_pct' => null,
-                'optimistic_pct' => null,
-                'days_observed' => 0,
-            ];
-        }
-
-        $values = array_values($pcts);
-        sort($values);
-
-        $worst = (string) $values[0];
-        $best = (string) end($values);
-        $mid = bcdiv(bcadd($worst, $best, 16), '2', self::SCALE);
-
-        return [
-            'pessimistic_pct' => $worst,
-            'neutral_pct' => $mid,
-            'optimistic_pct' => $best,
-            'days_observed' => count($pcts),
-        ];
-    }
-
-    /**
      * Fleet-level realized + projected. Compounds today's aggregated
      * fleet wallet forward at the chosen scenario's daily pct from
      * now until window's end, then chains that onto what the window
@@ -397,8 +306,9 @@ final class FleetFinancials
      * Count of green vs observed days inside the window — derived
      * from cleanly-closed-position trade PnL. A day is "observed"
      * when at least one position closed cleanly with a recorded
-     * `profit_percentage`; "green" when the sum of those
-     * percentages is strictly > 0. Cancelled / failed positions
+     * `pnl`; "green" when the sum of those results is strictly > 0.
+     * (`profit_percentage` is the profit target of a position, never
+     * its result.) Cancelled / failed positions
      * are excluded — only `status='closed'` rows count.
      *
      * Scope is intentionally **every account in the database**, not
@@ -418,10 +328,10 @@ final class FleetFinancials
 
         $rows = DB::table('positions')
             ->select(DB::raw($dayColumn.' AS d'))
-            ->selectRaw('SUM(profit_percentage) AS day_pct')
+            ->selectRaw('SUM(pnl) AS day_pnl')
             ->where('status', 'closed')
             ->whereNotNull('closed_at')
-            ->whereNotNull('profit_percentage')
+            ->whereNotNull('pnl')
             ->whereBetween('closed_at', [
                 $window->start->toDateTimeString(),
                 $window->end->toDateTimeString(),
@@ -433,7 +343,7 @@ final class FleetFinancials
         $observed = 0;
         foreach ($rows as $row) {
             $observed++;
-            if ((float) $row->day_pct > 0) {
+            if ((float) $row->day_pnl > 0) {
                 $green++;
             }
         }
@@ -448,11 +358,12 @@ final class FleetFinancials
      * deactivated accounts whose trades closed inside the window
      * still contribute to the system's historical track record.
      *
-     * Break-even trades (`profit_percentage = 0`) are EXCLUDED
+     * Break-even trades (`pnl = 0`) are EXCLUDED
      * entirely — they don't appear in the numerator or the
-     * denominator. A 0% trade is neither a win nor a loss; it
+     * denominator. Such a trade is neither a win nor a loss; it
      * leaves the win-rate untouched. Wins = strictly positive
-     * `profit_percentage`. Total = wins + losses (no break-evens).
+     * `pnl`. Total = wins + losses (no break-evens). Closes whose
+     * `pnl` has not been synced yet are left out.
      *
      * Returns `win_rate_pct = null` when there are zero
      * non-break-even closes in the window so callers (UI) can
@@ -469,14 +380,14 @@ final class FleetFinancials
         $row = DB::table('positions')
             ->where('status', 'closed')
             ->whereNotNull('closed_at')
-            ->whereNotNull('profit_percentage')
-            ->where('profit_percentage', '!=', 0)
+            ->whereNotNull('pnl')
+            ->where('pnl', '!=', 0)
             ->whereBetween('closed_at', [
                 $window->start->toDateTimeString(),
                 $window->end->toDateTimeString(),
             ])
             ->selectRaw('COUNT(*) AS total')
-            ->selectRaw('SUM(CASE WHEN profit_percentage > 0 THEN 1 ELSE 0 END) AS winners')
+            ->selectRaw('SUM(CASE WHEN pnl > 0 THEN 1 ELSE 0 END) AS winners')
             ->first();
 
         $total = $row ? (int) $row->total : 0;

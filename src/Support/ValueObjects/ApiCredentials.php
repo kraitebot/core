@@ -6,9 +6,9 @@ namespace Kraite\Core\Support\ValueObjects;
 
 final class ApiCredentials
 {
-    public ?array $credentials;
+    public array $credentials;
 
-    public function __construct(?array $credentials = [])
+    public function __construct(array $credentials = [])
     {
         $this->credentials = $credentials;
     }

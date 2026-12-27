@@ -23,3 +23,4 @@ yarn-error.log
 *.sql
 !/database/dumps/*.sql
 .env.testing
+/overnight/

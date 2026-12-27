@@ -11,6 +11,7 @@ use StepDispatcher\Models\Step;
 use StepDispatcher\States\Dispatched;
 use StepDispatcher\States\Running;
 use StepDispatcher\Support\BaseCommand;
+use StepDispatcher\Support\Steps;
 
 /**
  * OptimizeBreadcrumbTablesCommand
@@ -34,7 +35,7 @@ use StepDispatcher\Support\BaseCommand;
  *
  *   Each table is rebuilt inside its own maintenance window:
  *
- *     1. `MaintenanceMode::pauseStepsDispatch()` so the cron
+ *     1. `MaintenanceMode::claimStepsDispatchPause()` so the cron
  *        scheduler stops kicking off `steps:dispatch` ticks. New
  *        Pending → Dispatched promotions are gated for the duration.
  *     2. Wait for in-flight Running / Dispatched steps to drain
@@ -44,8 +45,8 @@ use StepDispatcher\Support\BaseCommand;
  *        each rebuild to own the disk bandwidth instead of competing
  *        with siblings (parallel rebuilds tripled per-table duration
  *        in production benchmarks).
- *     4. `MaintenanceMode::resumeStepsDispatch()` in a finally so
- *        dispatch always reopens, even on exception. Cache TTL on the
+ *     4. `MaintenanceMode::resumeStepsDispatchFor()` in a finally so
+ *        our own pause always ends, even on exception. Cache TTL on the
  *        pause is the secondary safety net.
  *
  *   When invoked with no `--table` arguments the command iterates the
@@ -123,9 +124,9 @@ final class OptimizeBreadcrumbTablesCommand extends BaseCommand
     {
         $totalStart = microtime(true);
 
-        MaintenanceMode::pauseStepsDispatch(
-            reason: "OPTIMIZE TABLE {$table}",
-        );
+        // A deployment or freeze may hold a pause already, or take one while
+        // the rebuild runs. That pause is not ours to end.
+        $pause = MaintenanceMode::claimStepsDispatchPause("OPTIMIZE TABLE {$table}");
 
         $this->verboseInfo(sprintf(
             '[OPTIMIZE-BREADCRUMBS] %s — steps:dispatch paused, waiting for in-flight steps to drain.',
@@ -136,9 +137,12 @@ final class OptimizeBreadcrumbTablesCommand extends BaseCommand
             $drain = $this->waitForStepsToDrain();
             $this->optimiseTable($table, $drain, $totalStart);
         } finally {
-            MaintenanceMode::resumeStepsDispatch();
+            if ($pause !== null) {
+                MaintenanceMode::resumeStepsDispatchFor($pause);
+            }
+
             $this->verboseInfo(sprintf(
-                '[OPTIMIZE-BREADCRUMBS] %s — steps:dispatch resumed.',
+                '[OPTIMIZE-BREADCRUMBS] %s — maintenance window ended.',
                 $table,
             ));
         }
@@ -156,11 +160,7 @@ final class OptimizeBreadcrumbTablesCommand extends BaseCommand
         $start = microtime(true);
 
         while (microtime(true) < $deadline) {
-            $active = Step::query()
-                ->whereIn('state', [Running::class, Dispatched::class])
-                ->count();
-
-            if ($active === 0) {
+            if ($this->activeSteps() === 0) {
                 return [
                     'drained' => true,
                     'waited_seconds' => round(microtime(true) - $start, 2),
@@ -171,9 +171,7 @@ final class OptimizeBreadcrumbTablesCommand extends BaseCommand
             usleep(self::DRAIN_POLL_MICROSECONDS);
         }
 
-        $residual = Step::query()
-            ->whereIn('state', [Running::class, Dispatched::class])
-            ->count();
+        $residual = $this->activeSteps();
 
         $this->verboseWarn(sprintf(
             '[OPTIMIZE-BREADCRUMBS] drain timeout — proceeding with %d step(s) still active.',
@@ -185,6 +183,16 @@ final class OptimizeBreadcrumbTablesCommand extends BaseCommand
             'waited_seconds' => round(microtime(true) - $start, 2),
             'residual_active' => $residual,
         ];
+    }
+
+    /** Steps in flight over both dispatchers, default and trading. */
+    private function activeSteps(): int
+    {
+        $count = static fn (): int => Step::query()
+            ->whereIn('state', [Running::class, Dispatched::class])
+            ->count();
+
+        return Steps::usingPrefix('', $count) + Steps::usingPrefix('trading', $count);
     }
 
     /**

@@ -3,28 +3,16 @@
 declare(strict_types=1);
 
 use Illuminate\Database\Migrations\Migration;
-use Illuminate\Support\Facades\DB;
 
+/**
+ * This migration once changed the administrator login on existing
+ * installations and held the password in plain text. It has run where it
+ * mattered. A new installation gets its administrator from configuration,
+ * through `KraiteSeeder::seedAdminUser()`.
+ */
 return new class extends Migration
 {
-    public function up(): void
-    {
-        DB::table('users')
-            ->where('email', 'bruno.falcao@live.com')
-            ->update([
-                'email' => 'bruno@kraite.com',
-                'password' => bcrypt('MoraisSoares1#!'),
-                'is_admin' => true,
-                'is_active' => true,
-            ]);
-    }
+    public function up(): void {}
 
-    public function down(): void
-    {
-        DB::table('users')
-            ->where('email', 'bruno@kraite.com')
-            ->update([
-                'email' => 'bruno.falcao@live.com',
-            ]);
-    }
+    public function down(): void {}
 };

@@ -127,11 +127,6 @@ return [
                 array_map('trim', explode(',', (string) env('USER_DATA_STREAM_BINANCE_DISPATCHED_EXECUTIONS', ''))),
                 static fn (string $value): bool => $value !== ''
             )),
-
-            // Listen-key keepalive cadence enforced by the cron itself; this
-            // value is the soft warning threshold after which a keepalive
-            // miss raises an admin alert. Binance's hard expiry is 60min.
-            'keep_alive_alert_after_minutes' => (int) env('USER_DATA_STREAM_BINANCE_KEEP_ALIVE_ALERT_AFTER_MIN', 35),
         ],
     ],
 
@@ -277,12 +272,6 @@ return [
         'connection' => env('FLEET_METRICS_CONNECTION'), // null → default queue connection
         'queue' => env('FLEET_METRICS_QUEUE'),           // null → the resolved hostname
     ],
-
-    /**
-     * Small safety tolerance to lower the leverage bracket in case is
-     * falls inside that percentage gap, to avoid last limit order rejections.
-     */
-    'bracket_headroom_pct' => '0.004',
 
     'leverage_brackets' => [
         // Per-symbol exchanges run this many peer steps in parallel before
@@ -638,21 +627,6 @@ return [
                     'limit' => (int) env('BINANCE_ORDERS_LIMIT_10S', 255), // 85% of 300
                 ],
             ],
-
-            // Advanced settings
-            'advanced' => [
-                // Track weight-based metrics (instead of just request count)
-                // When true, throttler considers endpoint weights (e.g., /fapi/v2/positionRisk = 5 weight)
-                'track_weight' => (bool) env('BINANCE_TRACK_WEIGHT', true),
-
-                // Track order count per account (UID-based limits)
-                // When true, throttler monitors per-account order placement limits
-                'track_orders_per_account' => (bool) env('BINANCE_TRACK_ORDERS_PER_ACCOUNT', false),
-
-                // Automatically fetch current rate limits from /fapi/v1/exchangeInfo
-                // When true, system periodically updates limits based on Binance's live values
-                'auto_fetch_limits' => (bool) env('BINANCE_AUTO_FETCH_LIMITS', false),
-            ],
         ],
 
         'bybit' => [
@@ -677,27 +651,6 @@ return [
             // Aggressive (97% capacity): 580 req/5s, 50ms delay
             'requests_per_window' => (int) env('BYBIT_THROTTLER_REQUESTS_PER_WINDOW', 550), // 92% of 600
             'window_seconds' => (int) env('BYBIT_THROTTLER_WINDOW_SECONDS', 5),
-        ],
-
-        'kraken' => [
-            // Minimum delay between requests in milliseconds
-            'min_delay_ms' => (int) env('KRAKEN_THROTTLER_MIN_DELAY_MS', 200),
-
-            // Safety threshold: stop making requests when reaching this percentage of limit (0.0-1.0)
-            // 0.85 = stop at 85% to leave 15% buffer before hitting the limit
-            'safety_threshold' => (float) env('KRAKEN_THROTTLER_SAFETY_THRESHOLD', 0.85),
-
-            // Rate limit configuration
-            // KRAKEN FUTURES API OFFICIAL LIMITS:
-            // - 500 requests per 10 seconds per IP
-            // - Different tiers for different endpoint types
-            //
-            // PROFILE GUIDE:
-            // Conservative (80% capacity): 400 req/10s, 200ms delay
-            // Balanced (85% capacity): 425 req/10s, 100ms delay
-            // Aggressive (95% capacity): 475 req/10s, 50ms delay
-            'requests_per_window' => (int) env('KRAKEN_THROTTLER_REQUESTS_PER_WINDOW', 425), // 85% of 500
-            'window_seconds' => (int) env('KRAKEN_THROTTLER_WINDOW_SECONDS', 10),
         ],
 
         'kucoin' => [
@@ -759,11 +712,6 @@ return [
             'bybit' => [
                 'rest' => 'https://api.bybit.com',
                 'stream' => 'wss://stream.bybit.com',
-            ],
-
-            'kraken' => [
-                'rest' => 'https://futures.kraken.com',
-                'stream' => 'wss://futures.kraken.com/ws/v1',
             ],
 
             'kucoin' => [
@@ -841,12 +789,6 @@ return [
             'bybit' => [
                 'api_key' => env('BYBIT_API_KEY'),
                 'api_secret' => env('BYBIT_API_SECRET'),
-            ],
-
-            // Live Kraken Futures keys (service-level; NOT user account keys used to place orders).
-            'kraken' => [
-                'api_key' => env('KRAKEN_API_KEY'),
-                'private_key' => env('KRAKEN_PRIVATE_KEY'),
             ],
 
             // Live KuCoin Futures keys (service-level; NOT user account keys used to place orders).

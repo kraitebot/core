@@ -43,6 +43,8 @@ final class NotificationWebhookController extends Controller
             ]);
         }
 
+        $claimKey = null;
+
         try {
             // Verify webhook signature for security
             if (! $this->verifyZeptomailSignature($request)) {
@@ -81,11 +83,18 @@ final class NotificationWebhookController extends Controller
             // valid forever (HMAC covers only the payload), so a captured
             // bounce could be replayed to clobber a newer delivery state;
             // ZeptoMail also legitimately re-delivers events on retry. Dedupe
-            // on request_id with an atomic cache reservation — first delivery
-            // wins, every repeat is acknowledged (200) without re-applying.
+            // on the message and its event type with an atomic cache reservation —
+            // first delivery wins, every repeat is acknowledged (200) without
+            // re-applying. An open, a click and a bounce of one message share
+            // the request_id, so the type is part of the key.
             $requestId = is_string($eventData['request_id'] ?? null) ? $eventData['request_id'] : null;
-            if ($requestId !== null
-                && ! Cache::add('zeptomail_webhook:'.$requestId, true, now()->addDays(7))) {
+            if ($requestId !== null) {
+                $claimKey = 'zeptomail_webhook:'.$requestId.':'.$eventType;
+            }
+
+            if ($claimKey !== null && ! Cache::add($claimKey, true, now()->addDays(7))) {
+                $claimKey = null;
+
                 Log::info('[ZEPTOMAIL WEBHOOK] Duplicate/replayed event ignored', [
                     'request_id' => $requestId,
                     'event_type' => $eventType,
@@ -106,6 +115,11 @@ final class NotificationWebhookController extends Controller
 
             return response()->json(['status' => 'success'], 200);
         } catch (Throwable $e) {
+            // The event was not applied, so its next delivery must count.
+            if ($claimKey !== null) {
+                rescue(fn () => Cache::forget($claimKey));
+            }
+
             Log::error('[ZEPTOMAIL WEBHOOK] Exception', [
                 'message' => $e->getMessage(),
             ]);
@@ -415,15 +429,17 @@ final class NotificationWebhookController extends Controller
         // milliseconds; tolerate a generous 15-minute skew for clock drift
         // and provider retry latency. Dedup on request_id (see zeptomail())
         // is the primary replay defence; this is defence in depth.
-        if (is_numeric($timestamp)) {
-            $ageSeconds = abs(now()->getTimestamp() - ((int) $timestamp / 1000));
-            if ($ageSeconds > 900) {
-                Log::warning('[ZEPTOMAIL WEBHOOK] Stale signature timestamp', [
-                    'age_seconds' => (int) $ageSeconds,
-                ]);
+        if (! is_numeric($timestamp)) {
+            return false;
+        }
 
-                return false;
-            }
+        $ageSeconds = abs(now()->getTimestamp() - ((int) $timestamp / 1000));
+        if ($ageSeconds > 900) {
+            Log::warning('[ZEPTOMAIL WEBHOOK] Stale signature timestamp', [
+                'age_seconds' => (int) $ageSeconds,
+            ]);
+
+            return false;
         }
 
         // URL decode the signature

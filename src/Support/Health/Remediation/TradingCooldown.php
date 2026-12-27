@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Kraite\Core\Support\Health\Remediation;
 
 use Illuminate\Support\Carbon;
+use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\File;
 use Illuminate\Support\Facades\Log;
 use Kraite\Core\Models\Kraite;
@@ -13,6 +14,52 @@ use Throwable;
 
 final class TradingCooldown
 {
+    /**
+     * Marks that openings are off because a disaster recovery runs. A halt
+     * that starts meanwhile takes the marker, so the recovery cannot lift it.
+     */
+    private const string RECOVERY_FREEZE_KEY = 'kraite:recovery-froze-openings';
+
+    /**
+     * Turn openings off for a disaster recovery. Returns false when they
+     * were off already: that halt is not the recovery's to lift.
+     */
+    public function freezeForRecovery(): bool
+    {
+        $engine = Kraite::query()->first();
+
+        if ($engine === null || (bool) $engine->allow_opening_positions === false) {
+            return false;
+        }
+
+        // Openings were on, so an incident still on file has ended. Left open,
+        // it would let the storm check lift this freeze.
+        $this->archiveIncident('openings_were_on_when_recovery_started', [], 'closed');
+
+        Cache::forever(self::RECOVERY_FREEZE_KEY, true);
+        $engine->update(['allow_opening_positions' => false]);
+
+        return true;
+    }
+
+    /**
+     * Turn openings on again, unless another halt started during recovery.
+     */
+    public function releaseFromRecovery(): bool
+    {
+        if (Cache::pull(self::RECOVERY_FREEZE_KEY) === null) {
+            return false;
+        }
+
+        return (bool) Kraite::query()->first()?->update(['allow_opening_positions' => true]);
+    }
+
+    /** Leave openings off after a recovery that did not settle. */
+    public function keepFrozenAfterRecovery(): void
+    {
+        Cache::forget(self::RECOVERY_FREEZE_KEY);
+    }
+
     public function isActive(): bool
     {
         $value = Kraite::query()->value('allow_opening_positions');
@@ -27,11 +74,16 @@ final class TradingCooldown
     {
         $engine = Kraite::query()->first();
 
-        if ($engine === null || (bool) $engine->allow_opening_positions === false) {
+        if ($engine === null) {
             return false;
         }
 
-        $engine->update(['allow_opening_positions' => false]);
+        if ((bool) $engine->allow_opening_positions === true) {
+            Cache::forget(self::RECOVERY_FREEZE_KEY);
+            $engine->update(['allow_opening_positions' => false]);
+        } elseif (Cache::pull(self::RECOVERY_FREEZE_KEY) === null) {
+            return false;
+        }
 
         $this->writeIncident($reason, $evidence);
         $this->sendAppNotification('trading_guard_paused', $reason, $evidence);
@@ -101,7 +153,7 @@ final class TradingCooldown
     /**
      * @param  array<string, mixed>  $evidence
      */
-    private function archiveIncident(string $reason, array $evidence): void
+    private function archiveIncident(string $reason, array $evidence, string $outcome = 'auto-released'): void
     {
         try {
             $marker = base_path('monitoring/OPEN-INCIDENT');
@@ -111,7 +163,7 @@ final class TradingCooldown
 
                 if (File::exists($incident)) {
                     $resolution = "\n## Resolution\n\n";
-                    $resolution .= '- auto-released at '.Carbon::now()->toDateTimeString()." (server time)\n";
+                    $resolution .= "- {$outcome} at ".Carbon::now()->toDateTimeString()." (server time)\n";
                     $resolution .= "- reason: {$reason}\n";
                     $resolution .= '- evidence: '.json_encode($evidence, JSON_UNESCAPED_SLASHES)."\n";
 

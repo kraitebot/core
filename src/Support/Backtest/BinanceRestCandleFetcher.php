@@ -7,9 +7,11 @@ namespace Kraite\Core\Support\Backtest;
 use Carbon\Carbon;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Http;
-use InvalidArgumentException;
 use Kraite\Core\Enums\BacktestTimeframe;
 use Kraite\Core\Models\ExchangeSymbol;
+use Kraite\Core\Support\Backtest\Concerns\ReadsBinanceSymbols;
+use Kraite\Core\Support\Backtest\Concerns\StoresCandles;
+use Kraite\Core\Support\Throttlers\BinanceThrottler;
 use RuntimeException;
 
 /**
@@ -40,6 +42,9 @@ use RuntimeException;
  */
 final class BinanceRestCandleFetcher
 {
+    use ReadsBinanceSymbols;
+    use StoresCandles;
+
     private const BASE_URL = 'https://fapi.binance.com/fapi/v1/klines';
 
     private const MAX_CANDLES_PER_CALL = 1500;
@@ -101,7 +106,7 @@ final class BinanceRestCandleFetcher
                 break;
             }
 
-            $pageInserted = $this->upsert($rows);
+            $pageInserted = $this->storeCandles($rows);
             $inserted += $pageInserted;
 
             $firstTs = (int) $rows[0]['timestamp'];
@@ -202,7 +207,7 @@ final class BinanceRestCandleFetcher
                     break;
                 }
 
-                $pageInserted = $this->upsert($rows);
+                $pageInserted = $this->storeCandles($rows);
                 $inserted += $pageInserted;
                 $gapInserted += $pageInserted;
 
@@ -238,16 +243,23 @@ final class BinanceRestCandleFetcher
      * Issue a single klines request. Binance returns an array of arrays:
      *   [openTime, open, high, low, close, volume, closeTime, ...]
      *
+     * The limit is per server address and shared with live trading, so each
+     * page waits for room and reports the weight Binance says is used.
+     *
      * @return array<int, array<int, mixed>>
      */
     private function fetchPage(string $binanceSymbol, string $timeframe, int $startTs): array
     {
+        BinanceThrottler::throttleRequest();
+
         $response = Http::timeout(30)->get(self::BASE_URL, [
             'symbol' => $binanceSymbol,
             'interval' => $timeframe,
             'startTime' => $startTs * 1000,
             'limit' => self::MAX_CANDLES_PER_CALL,
         ]);
+
+        BinanceThrottler::recordResponseHeaders($response->toPsrResponse());
 
         if (! $response->successful()) {
             throw new RuntimeException(sprintf(
@@ -276,7 +288,6 @@ final class BinanceRestCandleFetcher
     private function normalizeRows(array $batch, ExchangeSymbol $symbol, string $timeframe): array
     {
         $now = now();
-        $tz = config('app.timezone', 'UTC');
         $rows = [];
         $intervalSeconds = BacktestTimeframe::from($timeframe)->seconds();
         $currentCandleTimestamp = intdiv(time(), $intervalSeconds) * $intervalSeconds;
@@ -291,39 +302,16 @@ final class BinanceRestCandleFetcher
                 continue;
             }
 
-            $time = Carbon::createFromTimestamp($ts, 'UTC');
-
-            $rows[] = [
-                'exchange_symbol_id' => $symbol->id,
-                'timeframe' => $timeframe,
-                'timestamp' => $ts,
-                'candle_time_utc' => $time->format('Y-m-d H:i:s'),
-                'candle_time_local' => $time->copy()->setTimezone($tz)->format('Y-m-d H:i:s'),
+            $rows[] = $this->candleRow($symbol, $timeframe, $ts, [
                 'open' => (string) $kline[1],
                 'high' => (string) $kline[2],
                 'low' => (string) $kline[3],
                 'close' => (string) $kline[4],
                 'volume' => (string) $kline[5],
-                'created_at' => $now,
-                'updated_at' => $now,
-            ];
+            ], $now);
         }
 
         return $rows;
-    }
-
-    /**
-     * @param  array<int, array<string, mixed>>  $rows
-     */
-    private function upsert(array $rows): int
-    {
-        DB::table('candles')->upsert(
-            $rows,
-            ['exchange_symbol_id', 'timeframe', 'timestamp'],
-            ['open', 'high', 'low', 'close', 'volume', 'candle_time_utc', 'candle_time_local', 'updated_at']
-        );
-
-        return count($rows);
     }
 
     private function resumeFromDb(ExchangeSymbol $symbol, string $timeframe, int $intervalSec): int
@@ -340,32 +328,5 @@ final class BinanceRestCandleFetcher
         }
 
         return (int) $latest + $intervalSec;
-    }
-
-    private function binanceApiSymbol(ExchangeSymbol $symbol): string
-    {
-        return mb_strtoupper($symbol->token.$symbol->quote);
-    }
-
-    private function assertBinanceSymbol(ExchangeSymbol $symbol): void
-    {
-        $canonical = $symbol->apiSystem->canonical ?? null;
-        if ($canonical !== 'binance') {
-            throw new InvalidArgumentException(sprintf(
-                'BinanceRestCandleFetcher only supports Binance symbols — got "%s".',
-                $canonical ?? 'unknown'
-            ));
-        }
-    }
-
-    private function assertSupportedTimeframe(string $timeframe): void
-    {
-        if (BacktestTimeframe::tryFrom($timeframe) === null) {
-            throw new InvalidArgumentException(sprintf(
-                'Unsupported timeframe "%s". Allowed: %s.',
-                $timeframe,
-                implode(', ', BacktestTimeframe::values())
-            ));
-        }
     }
 }

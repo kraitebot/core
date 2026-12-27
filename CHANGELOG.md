@@ -2,6 +2,48 @@
 
 All notable changes to this project will be documented in this file.
 
+## 1.109.0 - 2026-12-27
+
+Not released. Back up the database before migrating: one migration deletes duplicate income rows.
+
+### Recovery and position protection
+
+- [CHANGED] After a recovery, openings stay off when the exchange did not answer for an account, when an account could not be recovered, or when another halt was raised meanwhile.
+- [FIXED] Recovery leaves a customer's own positions alone, no longer counts a partly filled take-profit as a ladder order, and works on Bitget, Bybit and KuCoin after a second entry fill. A position is not rebuilt from an incomplete order or fill list.
+- [FIXED] A stop-loss that could not be restored after a move is put back, and that step no longer pauses all openings by mistake.
+- [FIXED] Emergency closes take partial exit fills into account, and one unusual Binance contract no longer makes a whole account unreadable.
+- [FIXED] Table maintenance waits for trading jobs and does not end a pause it did not start. An exchange-error pause stays when the error count cannot be read.
+
+### Exchange connections
+
+- [FIXED] Bybit changes are sent with their contents, KuCoin errors with a success status count as errors, and a revoked Binance key is reported as such.
+- [FIXED] Exchange-specific waiting times and the clock correction are applied, and the shared request limit covers every provider and backtest downloads.
+
+### Money and figures
+
+- [FIXED] A subscription cannot be charged twice when the nightly run and a payment notice meet, and renewal dates no longer drift at the end of a month.
+- [CHANGED] The public win rate and days in profit use the real result instead of the profit target, so both figures change.
+- [FIXED] Profit imports skip no record at a page boundary, store no transfer twice, count an unreadable answer as a failure, and are marked complete only once they caught up. They read only Binance accounts with keys and never connection-test copies.
+- [FIXED] A closed position no longer includes the first fee of the next one, and Bitget results are not shared between positions.
+- [DATABASE] `account_incomes.symbol` no longer accepts null, duplicate income rows are removed, and repeated indexes are dropped.
+
+### Market data
+
+- [CHANGED] An outdated market score no longer blocks openings.
+- [FIXED] Freshness of candles and of the market score is reported as it is, elasticity uses the newest candles, and Bollinger Bands can give a direction.
+
+### Notifications and security
+
+- [SECURITY] Provider keys are masked in notification logs, exchange keys stay out of the change log, mail webhooks with an invalid timestamp are refused, and a tracked migration no longer contains credentials.
+- [FIXED] One failing channel no longer stops the others, the empty-wallet alert is sent once, and app alerts count as delivered only when Expo confirms them.
+- [DEPENDENCIES] The Telegram notification channel is a declared requirement.
+
+### Maintenance
+
+- [SECURITY] Commands that empty tables check the environment first, and running the base seeder again no longer lifts a trading halt or resets live settings.
+- [REMOVED] Unused jobs, observers, order helpers, database dumps and settings, and the `PurgeModelLogsCommand` duplicate.
+- [ADDED] An automated test suite inside the package. It runs from the ingestion project; CI checks syntax and imports.
+
 ## 1.108.0 - 2026-09-28
 
 ### Execution accounting and order recovery

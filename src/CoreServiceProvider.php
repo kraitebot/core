@@ -13,6 +13,7 @@ use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Event;
 use Illuminate\Support\Facades\Gate;
 use Illuminate\Support\Facades\Http;
+use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Queue;
 use Illuminate\Support\ServiceProvider;
 use Illuminate\Support\Str;
@@ -37,7 +38,6 @@ use Kraite\Core\Commands\Cronjobs\MonitorNarrateCommand;
 use Kraite\Core\Commands\Cronjobs\OptimizeBreadcrumbTablesCommand;
 use Kraite\Core\Commands\Cronjobs\PurgeCandlesCommand;
 use Kraite\Core\Commands\Cronjobs\PurgeFailedBacktestedKlinesCommand;
-use Kraite\Core\Commands\Cronjobs\PurgeModelLogsCommand;
 use Kraite\Core\Commands\Cronjobs\PurgeOldDataCommand;
 use Kraite\Core\Commands\Cronjobs\RecordOperationalSnapshotCommand;
 use Kraite\Core\Commands\Cronjobs\RefreshBinanceListenKeysCommand;
@@ -67,34 +67,24 @@ use Kraite\Core\Listeners\AttachPrivateBetaCoupon;
 use Kraite\Core\Listeners\NotificationLogListener;
 use Kraite\Core\Listeners\SendStaleStepsNotification;
 use Kraite\Core\Models\Account;
-use Kraite\Core\Models\AccountBalanceHistory;
 use Kraite\Core\Models\ApiRequestLog;
-use Kraite\Core\Models\ApiSnapshot;
-use Kraite\Core\Models\ApiSystem;
 use Kraite\Core\Models\ExchangeSymbol;
 use Kraite\Core\Models\ForbiddenHostname;
-use Kraite\Core\Models\Indicator;
 use Kraite\Core\Models\Kraite;
 use Kraite\Core\Models\ModelLog;
 use Kraite\Core\Models\NotificationLog;
 use Kraite\Core\Models\Order;
 use Kraite\Core\Models\Position;
 use Kraite\Core\Models\SlowQuery;
-use Kraite\Core\Models\Symbol;
 use Kraite\Core\Models\User;
-use Kraite\Core\Observers\AccountBalanceHistoryObserver;
 use Kraite\Core\Observers\AccountObserver;
 use Kraite\Core\Observers\ApiRequestLogObserver;
-use Kraite\Core\Observers\ApiSnapshotObserver;
-use Kraite\Core\Observers\ApiSystemObserver;
 use Kraite\Core\Observers\ExchangeSymbolObserver;
 use Kraite\Core\Observers\ForbiddenHostnameObserver;
-use Kraite\Core\Observers\IndicatorObserver;
 use Kraite\Core\Observers\KraiteObserver;
 use Kraite\Core\Observers\NotificationLogObserver;
 use Kraite\Core\Observers\OrderObserver;
 use Kraite\Core\Observers\PositionObserver;
-use Kraite\Core\Observers\SymbolObserver;
 use Kraite\Core\Observers\UserObserver;
 use Kraite\Core\Policies\AccountPolicy;
 use Kraite\Core\Support\Database\SshProductionDatabaseCloneGateway;
@@ -143,7 +133,6 @@ final class CoreServiceProvider extends ServiceProvider
             CronPurgePositionTrailsCommand::class,
             PurgeCandlesCommand::class,
             PurgeFailedBacktestedKlinesCommand::class,
-            PurgeModelLogsCommand::class,
             PurgeOldDataCommand::class,
             OptimizeBreadcrumbTablesCommand::class,
             FlushDispatcherSaturationCommand::class,
@@ -200,33 +189,27 @@ final class CoreServiceProvider extends ServiceProvider
         Event::listen(StaleStepsDetected::class, [SendStaleStepsNotification::class, 'handle']);
 
         // Cross-app: kraite.com fires `UserEmailConfirmed` from
-        // `PrivateBetaController@verify`; the listener implements
-        // ShouldQueue so the work serializes onto the shared Redis
-        // queue and the ingestion Horizon workers pick it up. The
-        // listener owns the private-beta-coupon attach (gated on
+        // `PrivateBetaController@verify`; the listener runs in that same
+        // process and owns the private-beta-coupon attach (gated on
         // `kraite.in_private_beta`).
         Event::listen(
             UserEmailConfirmed::class,
             [AttachPrivateBetaCoupon::class, 'handle'],
         );
 
-        AccountBalanceHistory::observe(AccountBalanceHistoryObserver::class);
         Account::observe(AccountObserver::class);
         ApiRequestLog::observe(ApiRequestLogObserver::class);
-        ApiSnapshot::observe(ApiSnapshotObserver::class);
-        ApiSystem::observe(ApiSystemObserver::class);
         ExchangeSymbol::observe(ExchangeSymbolObserver::class);
-        Indicator::observe(IndicatorObserver::class);
         Kraite::observe(KraiteObserver::class);
         NotificationLog::observe(NotificationLogObserver::class);
         Order::observe(OrderObserver::class);
         Position::observe(PositionObserver::class);
         ForbiddenHostname::observe(ForbiddenHostnameObserver::class);
-        Symbol::observe(SymbolObserver::class);
         User::observe(UserObserver::class);
 
-        // Override Resend API key from Kraite singleton (encrypted DB source of truth).
-        $this->app->booted(function (): void {
+        // Override Resend API key from Kraite singleton (encrypted DB source of
+        // truth) when mail is first used, so other requests skip the query.
+        $this->callAfterResolving('mail.manager', function (): void {
             try {
                 $engine = Kraite::first();
 
@@ -269,7 +252,7 @@ final class CoreServiceProvider extends ServiceProvider
         // models + the kraite.horizon.workers config are all available
         // by the time the first dispatch tick can fire.
         StepDispatcher::setQueueResolver(static function (Step $step): ?string {
-            return app(StepRouter::class)->resolveQueueName($step);
+            return app(StepRouter::class)->queueForDispatch($step);
         });
 
         $this->syncHorizonEnvironmentsFromKraiteConfig();
@@ -382,6 +365,15 @@ final class CoreServiceProvider extends ServiceProvider
             $inSlowQueryHandler = true;
             try {
                 self::handleSlowQuery($query, $threshold);
+            } catch (Throwable $exception) {
+                // The slow-query log only observes. The query itself has
+                // succeeded, so its caller must not fail with this log. The
+                // message is left out: it can repeat the query values.
+                Log::warning('[SLOW-QUERY] could not record a slow query', [
+                    'exception' => $exception::class,
+                    'connection' => $query->connectionName,
+                    'time_ms' => (int) $query->time,
+                ]);
             } finally {
                 $inSlowQueryHandler = false;
             }
@@ -390,22 +382,38 @@ final class CoreServiceProvider extends ServiceProvider
 
     private static function handleSlowQuery(QueryExecuted $query, int $threshold): void
     {
+        // Tables that hold credentials or personal details: their text
+        // values are stored and mailed as [hidden].
+        $isSensitive = preg_match(
+            '/\b(users|accounts|kraite|binance_listen_keys|personal_access_tokens|password_reset_tokens|sessions|app_push_devices|servers)\b/i',
+            $query->sql,
+        ) === 1;
 
         $bindings = $query->bindings;
         foreach ($bindings as $k => $v) {
-            if (! ($v instanceof DateTimeInterface)) {
+            if ($v instanceof DateTimeInterface) {
+                $bindings[$k] = $v->format('Y-m-d H:i:s');
+
                 continue;
             }
 
-            $bindings[$k] = $v->format('Y-m-d H:i:s');
+            if ($isSensitive && is_string($v) && ! is_numeric($v)) {
+                $bindings[$k] = '[hidden]';
+            }
         }
 
-        $sqlFull = $query->sql;
-        foreach ($bindings as $binding) {
-            $val = is_null($binding) ? 'NULL' : addslashes((string) $binding);
-            $wrap = is_null($binding) ? 'NULL' : "'{$val}'";
-            $sqlFull = preg_replace('/\?/', $wrap, $sqlFull, limit: 1);
-        }
+        // One pass over the statement, so an inserted value is never read
+        // again as a placeholder or as a replacement pattern.
+        $remaining = array_values($bindings);
+        $sqlFull = (string) preg_replace_callback('/\?/', static function (array $match) use (&$remaining): string {
+            if ($remaining === []) {
+                return $match[0];
+            }
+
+            $binding = array_shift($remaining);
+
+            return $binding === null ? 'NULL' : "'".addslashes((string) $binding)."'";
+        }, $query->sql);
 
         SlowQuery::create([
             'tick_id' => cache('current_tick_id'),

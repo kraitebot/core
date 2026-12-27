@@ -16,6 +16,7 @@ use Illuminate\Foundation\Auth\User as Authenticatable;
 use Illuminate\Notifications\Notifiable;
 use Illuminate\Notifications\Notification;
 use Illuminate\Support\Carbon;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
 use Kraite\Core\Database\Factories\UserFactory;
 use Kraite\Core\Support\Billing\BillingManager;
@@ -80,6 +81,9 @@ final class User extends Authenticatable
     protected $hidden = [
         'password',
         'remember_token',
+        'pushover_key',
+        'two_factor_secret',
+        'two_factor_recovery_codes',
     ];
 
     protected $casts = [
@@ -334,12 +338,11 @@ final class User extends Authenticatable
      */
     public function pause(): void
     {
-        if ($this->isPaused()) {
-            return;
-        }
-
-        $this->subscription_paused_at = now();
-        $this->save();
+        $this->changeSubscription(static function (self $locked): void {
+            if (! $locked->isPaused()) {
+                $locked->subscription_paused_at = now();
+            }
+        });
     }
 
     /**
@@ -349,20 +352,40 @@ final class User extends Authenticatable
      */
     public function resume(): void
     {
-        if (! $this->isPaused()) {
-            return;
-        }
+        $this->changeSubscription(static function (self $locked): void {
+            if (! $locked->isPaused()) {
+                return;
+            }
 
-        $pauseSeconds = (int) $this->subscription_paused_at->diffInSeconds(now());
+            $pauseSeconds = (int) $locked->subscription_paused_at->diffInSeconds(now());
 
-        if ($this->subscription_renews_at !== null && $pauseSeconds > 0) {
-            $this->subscription_renews_at = $this->subscription_renews_at
-                ->copy()
-                ->addSeconds($pauseSeconds);
-        }
+            if ($locked->subscription_renews_at !== null && $pauseSeconds > 0) {
+                $locked->subscription_renews_at = $locked->subscription_renews_at
+                    ->copy()
+                    ->addSeconds($pauseSeconds);
+            }
 
-        $this->subscription_paused_at = null;
-        $this->save();
+            $locked->subscription_paused_at = null;
+        });
+    }
+
+    /**
+     * Change the subscription dates on the locked, current row. A renewal or
+     * a payment can move the same dates at the same moment, so values loaded
+     * earlier are never the basis.
+     *
+     * @param  callable(self): void  $change
+     */
+    private function changeSubscription(callable $change): void
+    {
+        DB::transaction(function () use ($change): void {
+            $locked = self::query()->lockForUpdate()->findOrFail($this->getKey());
+
+            $change($locked);
+            $locked->save();
+
+            $this->setRawAttributes($locked->getAttributes(), sync: true);
+        });
     }
 
     /**

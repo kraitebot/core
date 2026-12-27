@@ -216,6 +216,7 @@ final class BybitThrottler extends BaseApiThrottler
             'requests_per_window' => config('kraite.throttlers.bybit.requests_per_window', 550), // 92% of 600
             'window_seconds' => config('kraite.throttlers.bybit.window_seconds', 5),
             'min_delay_between_requests_ms' => config('kraite.throttlers.bybit.min_delay_ms', 0),
+            'atomic_reservation' => true,
         ];
     }
 

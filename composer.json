@@ -14,6 +14,7 @@
         "binance/binance-connector-php": "^1.6",
         "brunocfalcao/laravel-helpers": "dev-master || ^1.0",
         "laravel-notification-channels/pushover": "^5.0",
+        "laravel-notification-channels/telegram": "^7.0",
         "laravel/framework": "^12.0|^13.0",
         "brunocfalcao/step-dispatcher": "dev-master || ^1.12",
         "predis/predis": "^2.2",

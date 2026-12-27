@@ -142,7 +142,7 @@ trait ApiExceptionHelpers
         // simply refreshes the TTL via updateOrCreate (no spam notification).
         $this->createForbiddenRecord(
             type: ForbiddenHostname::TYPE_IP_NOT_WHITELISTED,
-            accountId: $this->account->id, // Account-specific
+            accountId: $this->account?->id, // Account-specific
             forbiddenUntil: now()->addHour(),
             errorCode: (string) ($errorData['status_code'] ?? ''),
             errorMessage: $errorData['message'] ?? null
@@ -209,7 +209,7 @@ trait ApiExceptionHelpers
         // updateOrCreate without a fresh user notification.
         $this->createForbiddenRecord(
             type: ForbiddenHostname::TYPE_ACCOUNT_BLOCKED,
-            accountId: $this->account->id, // Account-specific
+            accountId: $this->account?->id, // Account-specific
             forbiddenUntil: now()->addHour(),
             errorCode: (string) ($errorData['status_code'] ?? ''),
             errorMessage: $errorData['message'] ?? null
@@ -224,7 +224,7 @@ trait ApiExceptionHelpers
         // Legacy fallback - treat as IP not whitelisted for backwards compatibility
         $this->createForbiddenRecord(
             type: ForbiddenHostname::TYPE_IP_NOT_WHITELISTED,
-            accountId: $this->account->id,
+            accountId: $this->account?->id,
             forbiddenUntil: now()->addHours(24), // Auto-retry after 24 hours
             errorCode: null,
             errorMessage: null
@@ -261,27 +261,54 @@ trait ApiExceptionHelpers
             return $now->copy()->addSeconds($this->backoffSeconds);
         }
 
-        $meta = $this->extractHttpMeta($exception);
-        $retryAfter = mb_trim((string) ($meta['retry_after'] ?? ''));
+        // Base fallback + light jitter
+        return $this->retryAfterUntil($exception)
+            ?? $now->copy()->addSeconds($this->backoffSeconds + random_int(1, 5));
+    }
 
-        if ($retryAfter !== '') {
-            if (is_numeric($retryAfter)) {
-                return $now->copy()->addSeconds((int) $retryAfter + random_int(2, 6));
-            }
-
-            try {
-                $parsed = Carbon::parse($retryAfter);
-
-                return $parsed->isPast()
-                    ? $now->copy()->addSeconds($this->backoffSeconds)
-                    : $parsed;
-            } catch (Throwable) {
-                // fall through to base backoff
-            }
+    /**
+     * The moment named by the Retry-After header (seconds or RFC-date), or
+     * null when the response carries none or it cannot be read. Handlers with
+     * their own window rules ask this first, so the generic delay never hides
+     * those rules.
+     */
+    protected function retryAfterUntil(RequestException $exception): ?Carbon
+    {
+        if (! $exception->hasResponse()) {
+            return null;
         }
 
-        // Base fallback + light jitter
-        return $now->copy()->addSeconds($this->backoffSeconds + random_int(1, 5));
+        $now = Carbon::now();
+        $retryAfter = mb_trim((string) ($this->extractHttpMeta($exception)['retry_after'] ?? ''));
+
+        if ($retryAfter === '') {
+            return null;
+        }
+
+        if (is_numeric($retryAfter)) {
+            return $now->copy()->addSeconds((int) $retryAfter + random_int(2, 6));
+        }
+
+        try {
+            $parsed = Carbon::parse($retryAfter)->setTimezone($now->getTimezone());
+        } catch (Throwable) {
+            return null;
+        }
+
+        return $parsed->isPast()
+            ? $now->copy()->addSeconds($this->backoffSeconds)
+            : $parsed;
+    }
+
+    /**
+     * Move a reset moment read on the provider's clock onto the local clock,
+     * so neither a clock difference nor a time zone changes the wait.
+     */
+    protected function localResetAt(Carbon $serverNow, Carbon $resetAt): Carbon
+    {
+        $waitMs = (int) max(0, $serverNow->diffInMilliseconds($resetAt, false));
+
+        return Carbon::now()->addMilliseconds($waitMs + random_int(20, 80));
     }
 
     /**

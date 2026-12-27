@@ -9,11 +9,8 @@ use Illuminate\Database\Eloquent\Relations\BelongsTo;
 use Illuminate\Database\Eloquent\Relations\MorphMany;
 use Illuminate\Support\Facades\DB;
 use Kraite\Core\Abstracts\BaseModel;
-use Kraite\Core\Concerns\Order\HandlesChanges;
 use Kraite\Core\Concerns\Order\HasGetters;
 use Kraite\Core\Concerns\Order\HasScopes;
-use Kraite\Core\Concerns\Order\HasStatuses;
-use Kraite\Core\Concerns\Order\HasTradingActions;
 use Kraite\Core\Concerns\Order\InteractsWithApis;
 use Kraite\Core\Support\Math;
 use StepDispatcher\Models\Step;
@@ -45,11 +42,8 @@ use UnexpectedValueException;
  */
 final class Order extends BaseModel
 {
-    use HandlesChanges;
     use HasGetters;
     use HasScopes;
-    use HasStatuses;
-    use HasTradingActions;
     use InteractsWithApis;
 
     protected $casts = [
@@ -166,11 +160,6 @@ final class Order extends BaseModel
     public function position(): BelongsTo
     {
         return $this->belongsTo(Position::class);
-    }
-
-    public function ordersHistory()
-    {
-        return $this->hasMany(self::class, 'order_id');
     }
 
     public function apiSnapshots(): MorphMany

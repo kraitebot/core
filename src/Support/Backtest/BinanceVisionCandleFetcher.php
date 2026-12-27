@@ -11,6 +11,8 @@ use Illuminate\Support\Facades\Http;
 use InvalidArgumentException;
 use Kraite\Core\Enums\BacktestTimeframe;
 use Kraite\Core\Models\ExchangeSymbol;
+use Kraite\Core\Support\Backtest\Concerns\ReadsBinanceSymbols;
+use Kraite\Core\Support\Backtest\Concerns\StoresCandles;
 use RuntimeException;
 use Throwable;
 use ZipArchive;
@@ -45,6 +47,9 @@ use ZipArchive;
  */
 final class BinanceVisionCandleFetcher
 {
+    use ReadsBinanceSymbols;
+    use StoresCandles;
+
     private const VISION_BASE_URL = 'https://data.binance.vision/data/futures/um/monthly/klines';
 
     private const DEFAULT_MAX_MONTHS = 24;
@@ -271,36 +276,20 @@ final class BinanceVisionCandleFetcher
                 $earliestMs = $earliestMs === null ? $openTimeSec : min($earliestMs, $openTimeSec);
                 $latestMs = $latestMs === null ? $openTimeSec : max($latestMs, $openTimeSec);
 
-                $candleTime = Carbon::createFromTimestamp($openTimeSec, 'UTC');
-
-                $rows[] = [
-                    'exchange_symbol_id' => $symbol->id,
-                    'timeframe' => $timeframe,
+                $rows[] = $this->candleRow($symbol, $timeframe, $openTimeSec, [
                     'open' => $cols[1],
                     'high' => $cols[2],
                     'low' => $cols[3],
                     'close' => $cols[4],
                     'volume' => $cols[5],
-                    'timestamp' => $openTimeSec,
-                    'candle_time_utc' => $candleTime->format('Y-m-d H:i:s'),
-                    'candle_time_local' => $candleTime->copy()->setTimezone(config('app.timezone', 'UTC'))->format('Y-m-d H:i:s'),
-                    'created_at' => $now,
-                    'updated_at' => $now,
-                ];
+                ], $now);
             }
 
             if (empty($rows)) {
                 continue;
             }
 
-            // Upsert keyed by (exchange_symbol_id, timeframe, timestamp);
-            // the existing candle rows observe this as an effective uniq.
-            DB::table('candles')->upsert(
-                $rows,
-                ['exchange_symbol_id', 'timeframe', 'timestamp'],
-                ['open', 'high', 'low', 'close', 'volume', 'candle_time_utc', 'candle_time_local', 'updated_at']
-            );
-            $inserted += count($rows);
+            $inserted += $this->storeCandles($rows);
         }
 
         return [
@@ -343,27 +332,6 @@ final class BinanceVisionCandleFetcher
     }
 
     /**
-     * Convert a Kraite ExchangeSymbol to the Binance-native concatenated
-     * pair (e.g. "BTCUSDT"). Binance Vision uses the uppercase no-slash
-     * convention across all futures endpoints.
-     */
-    private function binanceApiSymbol(ExchangeSymbol $symbol): string
-    {
-        return mb_strtoupper($symbol->token.$symbol->quote);
-    }
-
-    private function assertBinanceSymbol(ExchangeSymbol $symbol): void
-    {
-        $canonical = $symbol->apiSystem->canonical ?? null;
-        if ($canonical !== 'binance') {
-            throw new InvalidArgumentException(sprintf(
-                'BinanceVisionCandleFetcher only supports Binance symbols — got "%s".',
-                $canonical ?? 'unknown'
-            ));
-        }
-    }
-
-    /**
      * Is every closed candle for this (symbol, timeframe, month) already
      * in the DB? Compares COUNT vs the deterministic expected count —
      * `days_in_month * (24 / tf_hours)`. Cheaper than downloading + parsing
@@ -385,16 +353,5 @@ final class BinanceVisionCandleFetcher
         $expected = intdiv($monthCursor->daysInMonth * 24, $tfHours);
 
         return $existing >= $expected;
-    }
-
-    private function assertSupportedTimeframe(string $timeframe): void
-    {
-        if (BacktestTimeframe::tryFrom($timeframe) === null) {
-            throw new InvalidArgumentException(sprintf(
-                'Unsupported timeframe "%s". Allowed: %s.',
-                $timeframe,
-                implode(', ', BacktestTimeframe::values())
-            ));
-        }
     }
 }

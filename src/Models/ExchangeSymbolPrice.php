@@ -47,6 +47,24 @@ final class ExchangeSymbolPrice extends Model
         'mark_price_synced_at' => 'datetime',
     ];
 
+    /**
+     * Normalise a decimal price string to at least 8 decimals, without
+     * passing through a float. The legacy `exchange_symbols.mark_price`
+     * column is decimal(36,18) and returns an over-padded string
+     * ("7.770000000000000000"): trailing zeros beyond the eighth decimal
+     * are dropped, significant decimals are kept.
+     */
+    public static function normalisePrice(string $value): string
+    {
+        if (! is_numeric($value)) {
+            return $value;
+        }
+
+        [$integer, $fraction] = explode('.', normalize_decimal_for_formatting($value, 18));
+
+        return $integer.'.'.mb_str_pad(mb_rtrim($fraction, '0'), 8, '0');
+    }
+
     /** @return BelongsTo<ExchangeSymbol, $this> */
     public function exchangeSymbol(): BelongsTo
     {

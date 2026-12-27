@@ -4,9 +4,8 @@ declare(strict_types=1);
 
 namespace Kraite\Core\Jobs\Models\ExchangeSymbol;
 
-use Illuminate\Support\Facades\Cache;
 use Kraite\Core\Abstracts\BaseQueueableJob;
-use Kraite\Core\Models\Candle;
+use Kraite\Core\Concerns\ExchangeSymbol\ReadsCandleCloses;
 use Kraite\Core\Models\ExchangeSymbol;
 use Kraite\Core\Models\Kraite;
 use Kraite\Core\Models\Symbol;
@@ -26,6 +25,8 @@ use Kraite\Core\Models\Symbol;
  */
 final class CalculateBtcCorrelationJob extends BaseQueueableJob
 {
+    use ReadsCandleCloses;
+
     public int $exchangeSymbolId;
 
     public function __construct(int $exchangeSymbolId)
@@ -154,18 +155,10 @@ final class CalculateBtcCorrelationJob extends BaseQueueableJob
             (int) $config['window_size']
         );
 
-        // BTC candles are identical across every correlation job running in the
-        // same tick (hundreds per minute hammering the same rows). Cache per
-        // (exchange_symbol, timeframe, window) for a short TTL so one query
-        // serves the whole batch.
-        $btcCloses = Cache::remember(
-            "btc_candle_closes:{$btcExchangeSymbol->id}:{$timeframe}:{$config['window_size']}",
-            30,
-            fn (): array => $this->fetchCandleCloses(
-                $btcExchangeSymbol->id,
-                $timeframe,
-                (int) $config['window_size']
-            )
+        $btcCloses = $this->fetchSharedCandleCloses(
+            $btcExchangeSymbol->id,
+            $timeframe,
+            (int) $config['window_size']
         );
 
         // Overlap by timestamp — both maps are already keyed, intersection is O(n).
@@ -388,13 +381,17 @@ final class CalculateBtcCorrelationJob extends BaseQueueableJob
         $sorted = $data;
         asort($sorted);
 
-        $ranks = [];
-        $rank = 1;
+        $positionsByValue = [];
+        $position = 1;
 
-        foreach ($sorted as $key => $value) {
-            $ranks[$key] = $rank;
-            $rank++;
+        foreach ($sorted as $value) {
+            $positionsByValue[(string) $value][] = $position++;
         }
+
+        $ranks = array_map(
+            static fn (mixed $value): float => array_sum($positionsByValue[(string) $value]) / count($positionsByValue[(string) $value]),
+            $data,
+        );
 
         // Return ranks in original order
         $orderedRanks = [];
@@ -405,31 +402,4 @@ final class CalculateBtcCorrelationJob extends BaseQueueableJob
         return $orderedRanks;
     }
 
-    /**
-     * Fetch close prices for a symbol/timeframe window, keyed by timestamp and
-     * sorted chronologically. Returns [timestamp => close] so callers can pair
-     * series in O(1) via array access instead of Collection::firstWhere scans.
-     *
-     * @return array<int|string, float>
-     */
-    private function fetchCandleCloses(int $exchangeSymbolId, string $timeframe, int $windowSize): array
-    {
-        $rows = Candle::query()
-            ->where('exchange_symbol_id', $exchangeSymbolId)
-            ->where('timeframe', $timeframe)
-            ->orderBy('timestamp', 'desc')
-            ->limit($windowSize)
-            ->get(['timestamp', 'close']);
-
-        $closes = [];
-        foreach ($rows as $row) {
-            $closes[$row->timestamp] = (float) $row->close;
-        }
-
-        // Restore chronological order so downstream sliding-window logic
-        // treats the array as oldest → newest.
-        ksort($closes);
-
-        return $closes;
-    }
 }

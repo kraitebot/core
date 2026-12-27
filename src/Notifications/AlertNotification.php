@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Kraite\Core\Notifications;
 
+use ArrayObject;
 use Illuminate\Foundation\Auth\User as AuthenticatableUser;
 use Illuminate\Mail\Mailable;
 use Illuminate\Notifications\Notification;
@@ -25,6 +26,14 @@ use NotificationChannels\Telegram\TelegramMessage;
 final class AlertNotification extends Notification
 {
     // Removed Queueable - notifications sent immediately so routing has access to notification object
+
+    /**
+     * Channels already tried. An object on purpose: Laravel clones the
+     * notification for every channel and the clones must share this list.
+     *
+     * @var ArrayObject<int, string>
+     */
+    private ArrayObject $attemptedChannels;
 
     /**
      * Create a new notification instance.
@@ -65,7 +74,26 @@ final class AlertNotification extends Notification
         public ?object $relatable = null,
         public ?array $emailBlocks = null,
         public ?array $forceChannels = null,
-    ) {}
+    ) {
+        $this->attemptedChannels = new ArrayObject;
+    }
+
+    /**
+     * Laravel asks this right before it sends each channel. Recording the
+     * question tells NotificationService which channels were already tried.
+     */
+    public function shouldSend(object $notifiable, string $channel): bool
+    {
+        $this->attemptedChannels->append($channel);
+
+        return true;
+    }
+
+    /** @return list<string> */
+    public function attemptedChannels(): array
+    {
+        return array_values($this->attemptedChannels->getArrayCopy());
+    }
 
     /**
      * Get the notification's delivery channels.

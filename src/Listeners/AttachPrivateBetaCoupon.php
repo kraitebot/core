@@ -7,6 +7,7 @@ namespace Kraite\Core\Listeners;
 use Illuminate\Support\Facades\DB;
 use Kraite\Core\Events\UserEmailConfirmed;
 use Kraite\Core\Models\Coupon;
+use Kraite\Core\Models\CouponUser;
 use Kraite\Core\Models\Kraite;
 use Kraite\Core\Models\User;
 
@@ -69,7 +70,7 @@ final class AttachPrivateBetaCoupon
                 return;
             }
 
-            DB::table('coupon_user')->insert([
+            CouponUser::query()->create([
                 'user_id' => $user->id,
                 'coupon_id' => $coupon->id,
                 'valid_from' => null,
@@ -77,8 +78,6 @@ final class AttachPrivateBetaCoupon
                 'usage_count' => 0,
                 'attached_at' => now(),
                 'last_used_at' => null,
-                'created_at' => now(),
-                'updated_at' => now(),
             ]);
         });
     }

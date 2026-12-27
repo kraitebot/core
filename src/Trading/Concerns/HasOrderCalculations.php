@@ -364,7 +364,7 @@ trait HasOrderCalculations
                 ];
             }
 
-            $fmtPrices[] = api_format_price($raw, $exchangeSymbol);
+            $fmtPrices[] = self::formatOrderPrice($raw, $exchangeSymbol);
         }
 
         // Quantities: chained from market qty using step ratios; last ratio repeats.
@@ -510,7 +510,7 @@ trait HasOrderCalculations
             }
         }
 
-        $price = api_format_price($rawPrice, $exchangeSymbol);
+        $price = self::formatOrderPrice($rawPrice, $exchangeSymbol);
         $quantity = api_format_quantity($qty, $exchangeSymbol);
 
         // Use RAW price × formatted quantity
@@ -582,7 +582,7 @@ trait HasOrderCalculations
             }
         }
 
-        $price = api_format_price($rawPrice, $exchangeSymbol);
+        $price = self::formatOrderPrice($rawPrice, $exchangeSymbol);
         $quantity = api_format_quantity($qty, $exchangeSymbol);
 
         // Use RAW price × formatted quantity
@@ -594,5 +594,25 @@ trait HasOrderCalculations
             'quantity' => $quantity,
             'amount' => $amount,
         ];
+    }
+
+    /**
+     * Tick-align an order price. Flooring can drop a price below the symbol's
+     * minimum when that minimum is not a multiple of the tick; the next tick
+     * is used then, so the exchange does not reject the order.
+     */
+    private static function formatOrderPrice(string $rawPrice, ExchangeSymbol $exchangeSymbol): string
+    {
+        $price = api_format_price($rawPrice, $exchangeSymbol);
+        $minimum = $exchangeSymbol->min_price;
+        $tick = (string) $exchangeSymbol->tick_size;
+
+        if (is_numeric($minimum) && is_numeric($tick) && Math::gt($tick, '0', Kraite::SCALE)
+            && Math::lt($price, (string) $minimum, Kraite::SCALE)
+            && Math::gte($rawPrice, (string) $minimum, Kraite::SCALE)) {
+            return api_format_price(Math::add($price, $tick, Kraite::SCALE), $exchangeSymbol);
+        }
+
+        return $price;
     }
 }

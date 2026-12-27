@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Kraite\Core\Support\MarketRegime;
 
+use Kraite\Core\Enums\BscsStaleness;
 use Kraite\Core\Models\Account;
 use Kraite\Core\Support\MarketRegime\ValueObjects\BscsPositionAvailability;
 use Kraite\Core\Support\MarketRegime\ValueObjects\BscsPositionCaps;
@@ -20,7 +21,11 @@ final readonly class BscsPositionPolicy
 
     public function max(): BscsPositionCaps
     {
-        $ratio = RegimeCountMultiplier::for($this->state->score());
+        // Same rule as the opening gate: a score past the hard-stale limit is
+        // treated like a score that was never computed. Otherwise an old
+        // Critical score would hold the cap at zero with no way out.
+        $score = $this->state->staleness() === BscsStaleness::StaleHard ? null : $this->state->score();
+        $ratio = RegimeCountMultiplier::for($score);
         $maximumLongs = $this->accountMaximum('total_positions_long');
         $maximumShorts = $this->accountMaximum('total_positions_short');
 

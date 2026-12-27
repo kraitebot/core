@@ -5,7 +5,7 @@ declare(strict_types=1);
 namespace Kraite\Core\Jobs\Models\ExchangeSymbol;
 
 use Kraite\Core\Abstracts\BaseQueueableJob;
-use Kraite\Core\Models\Candle;
+use Kraite\Core\Concerns\ExchangeSymbol\ReadsCandleCloses;
 use Kraite\Core\Models\ExchangeSymbol;
 use Kraite\Core\Models\Kraite;
 use Kraite\Core\Models\Symbol;
@@ -30,6 +30,8 @@ use Kraite\Core\Models\Symbol;
  */
 final class CalculateBtcElasticityJob extends BaseQueueableJob
 {
+    use ReadsCandleCloses;
+
     public int $exchangeSymbolId;
 
     public function __construct(int $exchangeSymbolId)
@@ -136,35 +138,17 @@ final class CalculateBtcElasticityJob extends BaseQueueableJob
         string $timeframe,
         array $config
     ): array {
-        // Fetch candles for this token
-        $tokenCandles = Candle::query()
-            ->where('exchange_symbol_id', $exchangeSymbol->id)
-            ->where('timeframe', $timeframe)
-            ->orderBy('timestamp', 'asc') // Important: chronological order
-            ->limit($config['window_size'])
-            ->get();
-
-        // Fetch candles for BTC
-        $btcCandles = Candle::query()
-            ->where('exchange_symbol_id', $btcExchangeSymbol->id)
-            ->where('timeframe', $timeframe)
-            ->orderBy('timestamp', 'asc') // Important: chronological order
-            ->limit($config['window_size'])
-            ->get();
+        $tokenCloses = $this->fetchCandleCloses($exchangeSymbol->id, $timeframe, (int) $config['window_size']);
+        $btcCloses = $this->fetchSharedCandleCloses($btcExchangeSymbol->id, $timeframe, (int) $config['window_size']);
 
         // Align timestamps (only use overlapping candles)
-        $tokenCandlesByTimestamp = $tokenCandles->keyBy('timestamp');
-        $btcCandlesByTimestamp = $btcCandles->keyBy('timestamp');
-        $commonTimestamps = array_intersect(
-            $tokenCandlesByTimestamp->keys()->all(),
-            $btcCandlesByTimestamp->keys()->all()
-        );
+        $commonTimestamps = array_keys(array_intersect_key($tokenCloses, $btcCloses));
 
         if (count($commonTimestamps) < 2) {
             return [
                 'error' => 'Need at least 2 aligned candles for elasticity',
-                'token_candles' => $tokenCandles->count(),
-                'btc_candles' => $btcCandles->count(),
+                'token_candles' => count($tokenCloses),
+                'btc_candles' => count($btcCloses),
                 'aligned_candles' => count($commonTimestamps),
             ];
         }
@@ -180,11 +164,11 @@ final class CalculateBtcElasticityJob extends BaseQueueableJob
             $prevTimestamp = $commonTimestamps[$i - 1];
             $currTimestamp = $commonTimestamps[$i];
 
-            $tokenPrevClose = (float) $tokenCandlesByTimestamp[$prevTimestamp]->close;
-            $tokenCurrClose = (float) $tokenCandlesByTimestamp[$currTimestamp]->close;
+            $tokenPrevClose = $tokenCloses[$prevTimestamp];
+            $tokenCurrClose = $tokenCloses[$currTimestamp];
 
-            $btcPrevClose = (float) $btcCandlesByTimestamp[$prevTimestamp]->close;
-            $btcCurrClose = (float) $btcCandlesByTimestamp[$currTimestamp]->close;
+            $btcPrevClose = $btcCloses[$prevTimestamp];
+            $btcCurrClose = $btcCloses[$currTimestamp];
 
             // Calculate percentage changes
             $tokenPctChange = ($tokenCurrClose - $tokenPrevClose) / $tokenPrevClose;

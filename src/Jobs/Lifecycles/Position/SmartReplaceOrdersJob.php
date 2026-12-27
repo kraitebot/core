@@ -25,8 +25,6 @@ use StepDispatcher\Models\Step;
  * 1. Query orders that need recreation (CANCELLED/EXPIRED with reference_status mismatch)
  * 2. For each order, dispatch RecreateCancelledOrderJob
  * 3. Dispatch SyncPositionOrdersJob at the end to update position status
- *
- * This is a lightweight alternative to ReplacePositionOrdersJob which does full replacement.
  */
 final class SmartReplaceOrdersJob extends BaseQueueableJob
 {

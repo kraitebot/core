@@ -6,6 +6,7 @@ namespace Kraite\Core\Commands\Cronjobs;
 
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
+use Kraite\Core\Concerns\Commands\EmptiesTables;
 use Kraite\Core\Jobs\Models\ExchangeSymbol\ConcludeSymbolDirectionAtTimeframeJob;
 use Kraite\Core\Jobs\Models\Indicator\QuerySymbolIndicatorsJob;
 use Kraite\Core\Models\ExchangeSymbol;
@@ -17,6 +18,8 @@ use Str;
 
 final class ConcludeSymbolsDirectionCommand extends BaseCommand
 {
+    use EmptiesTables;
+
     /**
      * The name and signature of the console command.
      *
@@ -39,12 +42,7 @@ final class ConcludeSymbolsDirectionCommand extends BaseCommand
      */
     public function handle(): int
     {
-        if ($this->option('clean') && ! app()->environment(['local', 'testing'])) {
-            $this->error(sprintf(
-                '[CONCLUDE-SYMBOLS-DIRECTION] --clean refused: current environment is "%s". This flag only runs in local or testing.',
-                app()->environment()
-            ));
-
+        if ($this->option('clean') && $this->refusesToEmptyTables()) {
             return self::FAILURE;
         }
 
@@ -78,14 +76,7 @@ final class ConcludeSymbolsDirectionCommand extends BaseCommand
         if ($this->option('clean')) {
             $this->verboseInfo('Truncating steps, api_request_logs, indicator_histories tables...');
 
-            DB::statement('SET FOREIGN_KEY_CHECKS=0;');
-
-            DB::table('steps')->truncate();
-            DB::table('api_request_logs')->truncate();
-            DB::table('indicator_histories')->truncate();
-            DB::table('notification_logs')->truncate();
-
-            DB::statement('SET FOREIGN_KEY_CHECKS=1;');
+            $this->emptyTables(['steps', 'api_request_logs', 'indicator_histories', 'notification_logs']);
 
             $this->verboseInfo('✓ Tables truncated');
 

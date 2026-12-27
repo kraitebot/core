@@ -120,10 +120,15 @@ final class DiscoverCMCTokenForExchangeSymbolJob extends BaseApiableJob
         $debug['database_result'] = 'no_match';
 
         // Phase 2: Query CMC API as fallback
-        // Mark that we're about to call the CMC API (so we don't retry on next refresh)
-        $this->markAsCmcVerified();
-
         $symbol = $this->tryCmcApiLookup($token, $debug);
+        $isInconclusive = $symbol === null
+            && in_array(true, array_column($debug['cmc_attempts'], 'inconclusive'), strict: true);
+
+        // Only a real answer from CMC settles this ticker. After an outage or
+        // a refusal the flag stays unset, so the next refresh asks again.
+        if (! $isInconclusive) {
+            $this->markAsCmcVerified();
+        }
 
         if ($symbol) {
             $debug['phase'] = 'cmc_api';
@@ -132,16 +137,18 @@ final class DiscoverCMCTokenForExchangeSymbolJob extends BaseApiableJob
             return $this->linkToSymbol($symbol, 'cmc_api', $debug);
         }
 
-        $debug['cmc_api_result'] = 'no_match';
+        $debug['cmc_api_result'] = $isInconclusive ? 'inconclusive' : 'no_match';
 
         // No match found anywhere
         $exchange = $this->exchangeSymbol->apiSystem->canonical ?? 'unknown';
 
         return [
-            'status' => 'not_found',
+            'status' => $isInconclusive ? 'inconclusive' : 'not_found',
             'token' => $token,
             'exchange' => $exchange,
-            'message' => "No CMC match found for {$token} ({$exchange})",
+            'message' => $isInconclusive
+                ? "CMC could not answer for {$token} ({$exchange}); the next refresh asks again"
+                : "No CMC match found for {$token} ({$exchange})",
             'tried' => [
                 'database_candidates' => count($debug['db_attempts'] ?? []),
                 'api_candidates' => count($debug['cmc_attempts'] ?? []),
@@ -278,10 +285,17 @@ final class DiscoverCMCTokenForExchangeSymbolJob extends BaseApiableJob
                 'candidate' => $candidate,
                 'found' => $result['symbol'] !== null,
                 'api_response' => $result['api_data'] ?? null,
+                'inconclusive' => $result['inconclusive'] ?? false,
             ];
 
             if ($result['symbol']) {
                 return $result['symbol'];
+            }
+
+            // CMC did not answer. Asking about a shortened ticker now could
+            // link another coin, and would only add to a rate limit.
+            if ($result['inconclusive'] ?? false) {
+                return null;
             }
         }
 
@@ -310,6 +324,7 @@ final class DiscoverCMCTokenForExchangeSymbolJob extends BaseApiableJob
 
             return [
                 'symbol' => null,
+                'inconclusive' => $statusCode !== 400,
                 'api_data' => [
                     'error' => 'api_error',
                     'status_code' => $statusCode,
